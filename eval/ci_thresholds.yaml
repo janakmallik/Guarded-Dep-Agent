@@ -1,0 +1,38 @@
+# CI gate thresholds. Single source of truth — imported by eval/ci_gate.py.
+#
+# Thresholds are set slightly below the observed baseline to allow small
+# regressions without false positives. They should TIGHTEN as the golden set
+# grows, not loosen.
+#
+# Observed baseline (2026-11-30, 12 answerable questions):
+#   RRF Recall@5          = 0.958
+#   RRF + Reranker MRR    = 0.561
+#   Faithfulness          = 1.000 (15/15)
+#   Abstention accuracy   = 1.000 (3/3)
+#
+# Tighten policy: after every 5 new golden questions added, re-run baseline,
+# raise thresholds to (baseline - 0.05).
+
+retrieval:
+  rrf:
+    recall_at_5:
+      threshold: 0.85
+      observed: 0.958
+      delta: -0.108
+  rrf_reranker:
+    mrr:
+      threshold: 0.50
+      observed: 0.561
+      delta: -0.061
+
+generation:
+  faithfulness:
+    threshold: 0.85
+    observed: 1.000
+    delta: -0.150
+  abstention_accuracy:
+    threshold: 0.85
+    observed: 1.000
+    delta: -0.150
+  # citation_precision NOT gated — it's a hard metric (either correct or not),
+  # and a single hallucinated chunk_id would fail; we want to notice, not block.

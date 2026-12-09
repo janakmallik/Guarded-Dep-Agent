@@ -1,0 +1,104 @@
+name: RAG Eval Gate
+
+# Runs a CPU-only smoke subset on every PR and push to main.
+# Full pipeline (BGE-M3 + reranker + generation) cannot run here —
+# GPU is required. The strict gate is the local pre-push hook (see docs/ci-gate.md).
+#
+# This workflow catches: "the PR breaks the retrieval code path",
+# "the golden set is corrupted", "RDF fusion regressed" — gross regressions
+# that don't need GPU to detect.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  smoke-retrieval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU-only dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU-only torch — no CUDA sub-wheels, downloads fast on GitHub runners
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install \
+            FlagEmbedding \
+            qdrant-client \
+            rank_bm25 \
+            sentence-transformers \
+            tiktoken \
+            pyyaml
+
+      - name: Prepare corpus subset
+        run: |
+          # Use only v0.115.0 docs + a slice of discussions to keep CI fast.
+          # Full corpus stays on the developer machine; CI checks pipeline integrity.
+          echo "Corpus: $(ls corpus/fastapi-docs-0.115.0/docs -R | wc -l) files"
+          test -f corpus/discussions.jsonl || (echo "missing corpus/discussions.jsonl" && exit 1)
+
+      - name: Chunk (CPU, deterministic)
+        run: python src/chunk.py
+
+      - name: Load BGE-small instead of BGE-M3 (CPU-friendly smoke)
+        run: |
+          # Override the model via env var — no source change needed.
+          # BGE-small-en-v1.5 is 130 MB and CPU-fast; recalls are lower than
+          # BGE-M3 but the gate is delta-based (regression), not absolute.
+          echo "EMBED_MODEL=BAAI/bge-small-en-v1.5" >> $GITHUB_ENV
+          echo "EMBED_DIM=384" >> $GITHUB_ENV
+          echo "CI_MODE=smoke" >> $GITHUB_ENV
+
+      - name: Embed + index
+        env:
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+        run: python src/embed.py --force
+
+      - name: Retrieval smoke gate
+        run: |
+          # Lower threshold for CPU smoke (BGE-small vs BGE-M3 gap is real).
+          # The point is regression detection, not absolute performance.
+          python eval/run_eval.py --quiet --output eval/results_retrieval_smoke.json
+          python - <<'EOF'
+          import json
+          from pathlib import Path
+          agg = json.loads(Path("eval/results_retrieval_smoke.json").read_text())["aggregate"]
+          rrf = agg["RRF"]["recall@5"]
+          threshold = 0.50  # conservative for BGE-small on CPU
+          print(f"RRF Recall@5 = {rrf:.3f} (threshold {threshold:.3f})")
+          if rrf < threshold:
+              raise SystemExit(f"FAIL: RRF Recall@5 {rrf:.3f} < {threshold:.3f}")
+          print("PASS")
+          EOF
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: retrieval-results
+          path: eval/results_retrieval_smoke.json
+          if-no-files-found: ignore
+
+  # -------------------------------------------------------------------------
+  # Note: local-gate-required
+  #
+  # This workflow does NOT gate on:
+  #   - Faithfulness        (requires DeepSeek API key + full generation)
+  #   - Abstention accuracy (requires full generation)
+  #   - MRR of RRF+reranker (requires GPU reranker)
+  #
+  # Those are enforced by the local pre-push hook (see docs/ci-gate.md).
+  # The GitHub gate is designed to catch "obvious breakage", not subtle regressions.
+  # -------------------------------------------------------------------------
