@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from langgraph.graph import END, StateGraph
+from langgraph.types import interrupt
 
 from .state import AgentState, State
 from .tracing import init_tracing, span
 
-# Initialize tracing once at module load. No-op if TRACING_ENABLED != "1".
 init_tracing()
 
 
@@ -14,7 +14,7 @@ def ingest_node(state: AgentState) -> dict:
         out = {
             "state": State.INGEST,
             "step_count": state.get("step_count", 0) + 1,
-            "execution_log": [{"node": "ingest", "stub": True}],
+            "execution_log": [{"node": "ingest"}],
         }
         if s:
             s.set_attribute("steps.count", out["step_count"])
@@ -27,7 +27,7 @@ def baseline_node(state: AgentState) -> dict:
             "state": State.BASELINE,
             "step_count": state["step_count"] + 1,
             "baseline_test_output": "stub: tests pass",
-            "execution_log": [{"node": "baseline", "stub": True}],
+            "execution_log": [{"node": "baseline"}],
         }
         if s:
             s.set_attribute("steps.count", out["step_count"])
@@ -53,7 +53,7 @@ def plan_node(state: AgentState) -> dict:
                     {"action": "run_tests", "scope": "full"},
                 ],
             },
-            "execution_log": [{"node": "plan", "stub": True}],
+            "execution_log": [{"node": "plan"}],
         }
         if s:
             s.set_attribute("steps.count", out["step_count"])
@@ -61,23 +61,51 @@ def plan_node(state: AgentState) -> dict:
 
 
 def await_approval_node(state: AgentState) -> dict:
+    """Pauses here. Resume via Command(resume={"approved": bool, "approver": str, "reason": str})."""
     with span("await_approval", run_id=state.get("run_id")) as s:
+        decision = interrupt(
+            {
+                "kind": "plan_approval",
+                "run_id": state["run_id"],
+                "plan": state["plan"],
+                "dependency": state["dependency"],
+                "from_version": state["from_version"],
+                "to_version": state["to_version"],
+            }
+        )
         out = {
             "state": State.AWAIT_APPROVAL,
             "step_count": state["step_count"] + 1,
-            "execution_log": [{"node": "await_approval", "stub": True, "auto_approved": True}],
+            "plan_approved": decision,
+            "execution_log": [
+                {
+                    "node": "await_approval",
+                    "approved": decision["approved"],
+                    "approver": decision["approver"],
+                }
+            ],
         }
         if s:
-            s.set_attribute("steps.count", out["step_count"])
+            s.set_attribute("approved", decision["approved"])
         return out
 
 
 def execute_node(state: AgentState) -> dict:
     with span("execute", run_id=state.get("run_id")) as s:
+        if not state.get("plan_approved", {}).get("approved"):
+            out = {
+                "state": State.ABORTED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": "plan rejected",
+                "execution_log": [{"node": "execute", "aborted": True}],
+            }
+            if s:
+                s.set_attribute("aborted", True)
+            return out
         out = {
             "state": State.EXECUTE,
             "step_count": state["step_count"] + 1,
-            "execution_log": [{"node": "execute", "stub": True}],
+            "execution_log": [{"node": "execute"}],
         }
         if s:
             s.set_attribute("steps.count", out["step_count"])
@@ -86,41 +114,84 @@ def execute_node(state: AgentState) -> dict:
 
 def review_node(state: AgentState) -> dict:
     with span("review", run_id=state.get("run_id")) as s:
-        out = {
-            "state": State.REVIEW,
-            "step_count": state["step_count"] + 1,
-            "execution_log": [{"node": "review", "stub": True}],
-        }
+        if state["state"] == State.ABORTED:
+            out = {
+                "state": State.ABORTED,
+                "step_count": state["step_count"] + 1,
+                "execution_log": [{"node": "review", "skipped": True}],
+            }
+        else:
+            out = {
+                "state": State.REVIEW,
+                "step_count": state["step_count"] + 1,
+                "execution_log": [{"node": "review"}],
+            }
         if s:
-            s.set_attribute("steps.count", out["step_count"])
+            s.set_attribute("final_state", out["state"].value)
         return out
 
 
 def await_pr_approval_node(state: AgentState) -> dict:
+    """Pauses again before opening a PR."""
     with span("await_pr_approval", run_id=state.get("run_id")) as s:
+        if state["state"] == State.ABORTED:
+            out = {
+                "state": State.ABORTED,
+                "step_count": state["step_count"] + 1,
+                "execution_log": [{"node": "await_pr_approval", "skipped": True}],
+            }
+            return out
+        decision = interrupt(
+            {
+                "kind": "pr_approval",
+                "run_id": state["run_id"],
+                "plan_approved_by": state.get("plan_approved", {}).get("approver"),
+            }
+        )
         out = {
             "state": State.AWAIT_PR_APPROVAL,
             "step_count": state["step_count"] + 1,
-            "execution_log": [{"node": "await_pr_approval", "stub": True, "auto_approved": True}],
+            "pr_approved": decision,
+            "execution_log": [
+                {
+                    "node": "await_pr_approval",
+                    "approved": decision["approved"],
+                    "approver": decision["approver"],
+                }
+            ],
         }
         if s:
-            s.set_attribute("steps.count", out["step_count"])
+            s.set_attribute("approved", decision["approved"])
         return out
 
 
 def done_node(state: AgentState) -> dict:
     with span("done", run_id=state.get("run_id")) as s:
-        out = {
-            "state": State.DONE,
-            "step_count": state["step_count"] + 1,
-            "execution_log": [{"node": "done", "stub": True}],
-        }
+        if state["state"] == State.ABORTED:
+            out = {
+                "state": State.ABORTED,
+                "step_count": state["step_count"] + 1,
+                "execution_log": [{"node": "done", "final": "ABORTED"}],
+            }
+        elif not state.get("pr_approved", {}).get("approved"):
+            out = {
+                "state": State.ABORTED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": "pr rejected",
+                "execution_log": [{"node": "done", "final": "ABORTED"}],
+            }
+        else:
+            out = {
+                "state": State.DONE,
+                "step_count": state["step_count"] + 1,
+                "execution_log": [{"node": "done", "final": "DONE"}],
+            }
         if s:
-            s.set_attribute("steps.count", out["step_count"])
+            s.set_attribute("final_state", out["state"].value)
         return out
 
 
-def build_stub_graph():
+def build_graph(checkpointer):
     g = StateGraph(AgentState)
     g.add_node("ingest", ingest_node)
     g.add_node("baseline", baseline_node)
@@ -140,4 +211,4 @@ def build_stub_graph():
     g.add_edge("review", "await_pr_approval")
     g.add_edge("await_pr_approval", "done")
     g.add_edge("done", END)
-    return g.compile()
+    return g.compile(checkpointer=checkpointer)
