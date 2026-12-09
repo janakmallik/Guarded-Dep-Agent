@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 eval/results_*.json
+
+*.egg-info/
+src/*.egg-info/
