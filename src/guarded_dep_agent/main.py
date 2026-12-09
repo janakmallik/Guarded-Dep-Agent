@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import uuid
 
 import typer
@@ -10,8 +11,6 @@ from .checkpointer import close_pool, get_checkpointer
 from .graph import build_graph
 from .state import AgentState, State
 from .tracing import init_tracing
-
-import atexit
 
 atexit.register(close_pool)
 
