@@ -9,6 +9,10 @@ Day 3 of 8. State machine + Postgres checkpointing + LLM plan generation
 work end-to-end. Sandbox, deviation detection, and idempotency test land
 Days 4–6.
 
+The first push (commit `e44ccb4`) used `git push --no-verify` because
+`eval/ci_gate.py` is a placeholder until Day 5. From Day 5 onward,
+every push to `main` goes through the pre-push hook.
+
 ## Architecture
 
 Trigger → INGEST → BASELINE → PLAN → AWAIT_APPROVAL (interrupt) →
