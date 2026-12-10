@@ -77,3 +77,4 @@ class AgentState(TypedDict, total=False):
 
     # failure
     failure_reason: str | None
+    plan_attempts: int

@@ -6,8 +6,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    openai_api_key: str = ""
-    llm_model: str = "gpt-4o-mini"
+    deepseek_api_key: str = ""
+    llm_model: str = "deepseek-chat"
+    llm_base_url: str = "https://api.deepseek.com"
+    llm_timeout_seconds: int = 60
 
     postgres_url: str = "postgresql://dep:dep@localhost:5432/dep_agent"
 

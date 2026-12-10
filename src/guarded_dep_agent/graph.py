@@ -35,27 +35,36 @@ def baseline_node(state: AgentState) -> dict:
 
 
 def plan_node(state: AgentState) -> dict:
+    from .llm import generate_plan
+
     with span("plan", run_id=state.get("run_id"), dep=state.get("dependency")) as s:
+        try:
+            plan, attempts = generate_plan(
+                dependency=state["dependency"],
+                from_version=state["from_version"],
+                to_version=state["to_version"],
+                changelog_excerpt="",  # Day 4 wires this to http_fetch
+                baseline=state.get("baseline_test_output", ""),
+            )
+        except Exception as e:
+            out = {
+                "state": State.FAILED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": f"plan_generation: {e}",
+                "execution_log": [{"node": "plan", "failed": True}],
+            }
+            if s:
+                s.set_attribute("failed", True)
+            return out
         out = {
             "state": State.PLAN,
             "step_count": state["step_count"] + 1,
-            "plan": {
-                "files_to_change": ["requirements.txt"],
-                "expected_test_failures": [],
-                "risk_notes": "stub plan",
-                "steps": [
-                    {
-                        "action": "edit",
-                        "file": "requirements.txt",
-                        "from_version": state["from_version"],
-                        "to_version": state["to_version"],
-                    },
-                    {"action": "run_tests", "scope": "full"},
-                ],
-            },
-            "execution_log": [{"node": "plan"}],
+            "plan": plan.model_dump(),
+            "plan_attempts": attempts,
+            "execution_log": [{"node": "plan", "attempts": attempts}],
         }
         if s:
+            s.set_attribute("attempts", attempts)
             s.set_attribute("steps.count", out["step_count"])
         return out
 
@@ -91,6 +100,12 @@ def await_approval_node(state: AgentState) -> dict:
 
 
 def execute_node(state: AgentState) -> dict:
+    if state.get("state") == State.FAILED:
+        return {
+            "state": State.FAILED,
+            "step_count": state["step_count"] + 1,
+            "execution_log": [{"node": "execute", "skipped": True}],
+        }
     with span("execute", run_id=state.get("run_id")) as s:
         if not state.get("plan_approved", {}).get("approved"):
             out = {
