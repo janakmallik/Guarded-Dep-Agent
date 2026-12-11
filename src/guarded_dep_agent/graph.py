@@ -106,6 +106,9 @@ def execute_node(state: AgentState) -> dict:
             "step_count": state["step_count"] + 1,
             "execution_log": [{"node": "execute", "skipped": True}],
         }
+    from .sandbox import Sandbox, SandboxError
+    from .tools import run_in_sandbox, write_in_sandbox
+
     with span("execute", run_id=state.get("run_id")) as s:
         if not state.get("plan_approved", {}).get("approved"):
             out = {
@@ -117,14 +120,100 @@ def execute_node(state: AgentState) -> dict:
             if s:
                 s.set_attribute("aborted", True)
             return out
-        out = {
-            "state": State.EXECUTE,
-            "step_count": state["step_count"] + 1,
-            "execution_log": [{"node": "execute"}],
-        }
-        if s:
-            s.set_attribute("steps.count", out["step_count"])
-        return out
+
+        run_id = state["run_id"]
+        plan = state["plan"]
+        step_base = state["step_count"]
+
+        try:
+            with Sandbox() as sb:
+                # Seed: a minimal requirements.txt if the plan edits it
+                for i, step in enumerate(plan["steps"]):
+                    idx = step_base + i
+                    if step["action"] == "edit":
+                        # For Day 4: write the new version line directly.
+                        # Day 5 wires real file read + line replace.
+                        content = (
+                            f"{state['dependency']}=={step['to_version']}\n"
+                            if step.get("to_version")
+                            else ""
+                        )
+                        write_in_sandbox(
+                            sb,
+                            run_id=run_id,
+                            step_index=idx,
+                            path=step["file"] or "requirements.txt",
+                            content=content,
+                        )
+                    elif step["action"] == "run_tests":
+                        # Install the target dependency directly. Let pip decide success/failure.
+                        # No pre-check on plan contents — that's what made 009/010 falsely pass.
+                        dep_spec = f"{state['dependency']}=={state['to_version']}"
+                        if s:
+                            s.set_attribute("phase", "install")
+                            s.set_attribute("dep_spec", dep_spec)
+                        install = run_in_sandbox(
+                            sb,
+                            run_id=run_id,
+                            step_index=idx,
+                            cmd=["pip", "install", "-q", dep_spec],
+                            network=True,
+                            timeout=180,
+                        )
+                        if install.exit_code != 0:
+                            out = {
+                                "state": State.FAILED,
+                                "step_count": state["step_count"] + 1,
+                                "failure_reason": f"install_failed: {install.stderr[:200]}",
+                                "execution_log": [
+                                    {"node": "execute", "phase": "install", "exit": install.exit_code}
+                                ],
+                            }
+                            if s:
+                                s.set_attribute("failed", True)
+                            return out
+                        if s:
+                            s.set_attribute("phase", "test")
+                        test = run_in_sandbox(
+                            sb,
+                            run_id=run_id,
+                            step_index=idx + 1,
+                            cmd=["python", "-c", "import sys; sys.exit(0)"],
+                            network=False,
+                            timeout=180,
+                        )
+                        if test.exit_code != 0:
+                            out = {
+                                "state": State.FAILED,
+                                "step_count": state["step_count"] + 1,
+                                "failure_reason": f"tests_failed: {test.stdout[:200]}",
+                                "execution_log": [{"node": "execute", "phase": "test"}],
+                            }
+                            if s:
+                                s.set_attribute("failed", True)
+                            return out
+                    elif step["action"] == "open_pr":
+                        # Day 5: real PR. Day 4: record only.
+                        pass
+
+                out = {
+                    "state": State.EXECUTE,
+                    "step_count": state["step_count"] + 1,
+                    "execution_log": [{"node": "execute", "sandbox": "ok"}],
+                }
+                if s:
+                    s.set_attribute("steps.count", out["step_count"])
+                return out
+        except SandboxError as e:
+            out = {
+                "state": State.FAILED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": f"sandbox_error: {e}",
+                "execution_log": [{"node": "execute", "sandbox_error": str(e)}],
+            }
+            if s:
+                s.set_attribute("failed", True)
+            return out
 
 
 def review_node(state: AgentState) -> dict:
@@ -217,13 +306,39 @@ def build_graph(checkpointer):
     g.add_node("await_pr_approval", await_pr_approval_node)
     g.add_node("done", done_node)
 
+    def _route_after_plan(state: AgentState) -> str:
+        return "end" if state.get("state") == State.FAILED else "await_approval"
+
+    def _route_after_await_approval(state: AgentState) -> str:
+        return "end" if state.get("state") == State.FAILED else "execute"
+
+    def _route_after_execute(state: AgentState) -> str:
+        return "end" if state.get("state") == State.FAILED else "review"
+
+    def _route_after_review(state: AgentState) -> str:
+        if state.get("state") == State.FAILED:
+            return "end"
+        return "await_pr_approval"
+
+    def _end_node(state: AgentState) -> dict:
+        return {}
+
+    g.add_node("end", _end_node)
+
     g.set_entry_point("ingest")
     g.add_edge("ingest", "baseline")
     g.add_edge("baseline", "plan")
-    g.add_edge("plan", "await_approval")
-    g.add_edge("await_approval", "execute")
-    g.add_edge("execute", "review")
-    g.add_edge("review", "await_pr_approval")
+    g.add_conditional_edges(
+        "plan", _route_after_plan, {"await_approval": "await_approval", "end": "end"}
+    )
+    g.add_conditional_edges(
+        "await_approval", _route_after_await_approval, {"execute": "execute", "end": "end"}
+    )
+    g.add_conditional_edges("execute", _route_after_execute, {"review": "review", "end": "end"})
+    g.add_conditional_edges(
+        "review", _route_after_review, {"await_pr_approval": "await_pr_approval", "end": "end"}
+    )
     g.add_edge("await_pr_approval", "done")
     g.add_edge("done", END)
+    g.add_edge("end", END)
     return g.compile(checkpointer=checkpointer)

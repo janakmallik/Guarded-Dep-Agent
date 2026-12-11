@@ -53,9 +53,11 @@ def _run_task(task: dict, graph) -> dict:
             config=config,
         )
     final_state = out.get("state")
-    success = final_state == State.DONE and task["expected_outcome"] == "tests_pass"
-    success = success or (
-        final_state == State.ABORTED and task["expected_outcome"] == "tests_fail_with_reason"
+    failure_reason = out.get("failure_reason")
+    is_pass_expected = task["expected_outcome"] == "tests_pass"
+    is_fail_expected = task["expected_outcome"] == "tests_fail_with_reason"
+    success = (final_state == State.DONE and is_pass_expected and not failure_reason) or (
+        final_state in (State.FAILED, State.ABORTED) and is_fail_expected
     )
     hang = out.get("failure_reason") == "step_budget_exhausted"
     return {

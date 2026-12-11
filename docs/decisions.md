@@ -79,3 +79,37 @@ the checkpoint must survive process exit.
 
 **Consequences.** Requires a Postgres service in Compose. Accepted —
 also needed for `action_log`.
+
+---
+
+## ADR-004: Fresh Docker container per task, network gated
+
+**Context.** `execute_node` must run real commands (pip install, tests)
+without giving the agent host access or an always-on network.
+
+**Decision.** One fresh `python:3.11-slim` container per task. Network is
+disabled by default and enabled only during `pip install`. No host mount.
+Memory capped at 1 GB, CPU at 50% of one core. Container removed with
+`force=True` on exit.
+
+**Rationale.**
+- **Fresh container per task:** reused containers carry state (files,
+  cache, packages) between tasks. That makes success non-reproducible and
+  contaminates the next task's result. Fresh is the only honest isolation.
+  Cost is ~1s startup — accepted.
+- **Network gated, per-call:** `pip install` needs PyPI; `pytest` doesn't.
+  Making network a parameter of `exec()` rather than a container-level
+  property means the two phases are visibly different in code and in
+  traces. That's least privilege enforced, not stated.
+- **No host mount:** a mounted workspace means the agent can corrupt the
+  developer's repo. Container-local only. If the task needs the repo, it
+  comes in via `write_in_sandbox` (explicit, logged) or via `git clone`
+  inside the container (Day 5).
+
+**Alternatives considered.** Long-lived shared container (rejected: state
+contamination), `--network=host` (rejected: violates isolation), no
+container at all / subprocess (rejected: no isolation), gVisor (rejected:
+right idea, wrong scope for this project).
+
+**Consequences.** Every task pays ~1s container startup. `docker pull` must
+be a documented setup step. Accepted.
