@@ -5,13 +5,16 @@ resume, and reuse of Project 1's tracing + CI gate.
 
 ## Status
 
-Day 3 of 8. State machine + Postgres checkpointing + LLM plan generation
-work end-to-end. Sandbox, deviation detection, and idempotency test land
-Days 4–6.
+Day 4 of 8. State machine, Postgres checkpointing, LLM plan generation,
+Docker sandbox with per-task isolation, and the CI gate all work
+end-to-end.
 
-The first push (commit `e44ccb4`) used `git push --no-verify` because
-`eval/ci_gate.py` is a placeholder until Day 5. From Day 5 onward,
-every push to `main` goes through the pre-push hook.
+The pre-push hook is live as of commit `353c75a`: every push to `main`
+runs 10 Docker sandbox tasks and blocks if `task_success_rate < 0.80` or
+`no_hang_rate < 1.00`. Current baseline: `0.90` / `1.00`.
+
+Deviation detection, the prompt-injection test, and the idempotency
+kill/resume test land Days 5–6.
 
 ## Architecture
 
