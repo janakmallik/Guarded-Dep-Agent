@@ -39,11 +39,10 @@ Thresholds tighten as the benchmark grows. Never loosen without a new ADR.
 Those are covered by the benchmark's `expected_outcome` field (tests_pass
 vs tests_fail_with_reason) and by the deviation check.
 
-## Current state (Day 3)
+## Current state (Day 4)
 
-- Gate command works: `python3 eval/ci_gate.py --smoke --dry-run` → PASS
-- Thresholds are placeholders (`observed: 0.0`); tightens on Day 5
-- `execute_node` is a stub (returns "tests pass"); real tests land Day 4
-- Pre-push hook installed but the Day 3 push bypassed it (`--no-verify`)
-  because the gate wasn't meaningful yet
-- From Day 5, the hook is a hard requirement
+- Gate command works: `python3 eval/ci_gate.py --full` → PASS (10 tasks, real Docker sandbox)
+- Thresholds reflect Day 4 baseline: `task_success_rate 0.90`, `no_hang_rate 1.00`
+- `execute_node` runs real pip install; test command still a stub (`python -c "import sys; sys.exit(0)"`) — real pytest lands Day 5
+- `task_009` reaches DONE with `success: false` — major downgrade that pip accepts, benchmark marks incorrect. Deviation detection (Day 5) addresses this.
+- Pre-push hook installed; the next push attempts `ci_gate.py --full` for real
