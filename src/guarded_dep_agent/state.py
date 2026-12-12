@@ -61,6 +61,9 @@ class AgentState(TypedDict, total=False):
     dependency: str
     from_version: str
     to_version: str
+    repo_url: str
+    commit: str
+    test_command: str
 
     # control
     state: State

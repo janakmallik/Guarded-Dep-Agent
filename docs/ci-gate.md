@@ -39,10 +39,11 @@ Thresholds tighten as the benchmark grows. Never loosen without a new ADR.
 Those are covered by the benchmark's `expected_outcome` field (tests_pass
 vs tests_fail_with_reason) and by the deviation check.
 
-## Current state (Day 4)
+## Current state (Day 5a)
 
-- Gate command works: `python3 eval/ci_gate.py --full` → PASS (10 tasks, real Docker sandbox)
-- Thresholds reflect Day 4 baseline: `task_success_rate 0.90`, `no_hang_rate 1.00`
-- `execute_node` runs real pip install; test command still a stub (`python -c "import sys; sys.exit(0)"`) — real pytest lands Day 5
-- `task_009` reaches DONE with `success: false` — major downgrade that pip accepts, benchmark marks incorrect. Deviation detection (Day 5) addresses this.
-- Pre-push hook installed; the next push attempts `ci_gate.py --full` for real
+- Gate command: `python3 eval/ci_gate.py --full` → 10 tasks, real Docker sandbox, real pytest
+- Thresholds: `task_success_rate 1.00`, `no_hang_rate 1.00`
+- `execute_node` clones httpx at a pinned tag, installs `.[brotli,cli,http2,socks,zstd]`, bumps the target dependency unconditionally, runs pytest with `-m "not network"`
+- Install retries once on transient-network errors (`ProtocolError`, `ReadTimeout`, etc.); non-transient failures propagate immediately
+- Tests marked `@pytest.mark.network` are excluded — see `docs/sandbox.md`
+- Pre-push hook runs the gate on every push to `main`

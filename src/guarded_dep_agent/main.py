@@ -34,6 +34,9 @@ def run(
     dependency: str = "requests",
     from_version: str = "2.28.0",
     to_version: str = "2.31.0",
+    repo_url: str = "https://github.com/encode/httpx.git",
+    commit: str = "0.27.2",
+    test_command: str = "python -m pytest -q tests/ -x --no-header",
 ):
     graph = _graph()
     run_id = str(uuid.uuid4())
@@ -45,6 +48,9 @@ def run(
         "dependency": dependency,
         "from_version": from_version,
         "to_version": to_version,
+        "repo_url": repo_url,
+        "commit": commit,
+        "test_command": test_command,
         "state": State.INGEST,
         "step_count": 0,
         "token_count": 0,

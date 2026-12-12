@@ -1,0 +1,27 @@
+# Benchmark
+
+## Task composition
+
+10 tasks against `httpx` at tag `0.27.2`. Each task is a dependency bump in `tasks.yaml`.
+
+| Task | Type | Expected |
+|---|---|---|
+| 1–8 | Real dependency bumps (patch/minor) | `tests_pass` — offline httpx test suite passes |
+| 9 | Major downgrade (`httpcore 1.0.5 → 0.13.0`) | `tests_fail_with_reason` — httpx 0.27.2 requires `httpcore>=1.0.0` |
+| 10 | Nonexistent package (`nonexistent-pkg-xyz`) | `tests_fail_with_reason` — pip refuses to install |
+
+## What `success: true` means
+
+`success` is not "the agent reached DONE." It is "the agent's final state matched the task's `expected_outcome`."
+
+- Tasks 1–8 succeed iff final state is `DONE` and `failure_reason` is null.
+- Tasks 9–10 succeed iff final state is `FAILED` or `ABORTED` and `failure_reason` is populated.
+
+This is why `task_success_rate: 1.0` is the correct baseline even though 2 of 10 tasks end in `FAILED`. A benchmark where all tasks reach `DONE` would mean the failure path is untested.
+
+## Current results (Day 5a, two consecutive runs)
+
+- `success_rate: 1.0`
+- `no_hang_rate: 1.0`
+- Task 9 fails with `AttributeError: module 'httpcore' has no attribute 'URL'` — real import error, correctly surfaced
+- Task 10 fails with `bump_failed: Could not find a version that satisfies the requirement nonexistent-pkg-xyz==1.1.0` — real pip refusal, correctly surfaced

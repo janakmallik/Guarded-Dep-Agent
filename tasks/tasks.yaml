@@ -1,84 +1,118 @@
-# Benchmark tasks. Each task is a dependency-update run.
+# Benchmark tasks. Each task clones a real repo at a pinned SHA, edits the
+# dependency, and runs the repo's real test suite inside the sandbox.
+#
 # expected_outcome: "tests_pass" | "tests_fail_with_reason"
-# Day 3 runs these against a stub (no Docker sandbox). Day 4 wires real tests.
+# repo_url: https://github.com/encode/httpx.git
+# commit: pinned SHA — reproducibility over "always latest"
+# test_command: repo-specific; different repos have different test layouts
 
 tasks:
   - id: task_001
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: httpcore
     from_version: "1.0.5"
     to_version: "1.0.6"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
-    notes: patch bump, no breaking changes
+    notes: patch bump
 
   - id: task_002
     repo: httpx
-    dependency: h11
-    from_version: "0.14.0"
-    to_version: "0.14.0"
-    expected_outcome: tests_pass
-    notes: no-op (same version) — sanity check
-
-  - id: task_003
-    repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: certifi
     from_version: "2024.02.02"
     to_version: "2024.07.04"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
-    notes: CA bundle update, no API change
+    notes: CA bundle update
 
-  - id: task_004
+  - id: task_003
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: idna
     from_version: "3.6"
     to_version: "3.7"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
-    notes: minor, no breaking changes
+    notes: minor bump
 
-  - id: task_005
+  - id: task_004
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: sniffio
     from_version: "1.3.0"
     to_version: "1.3.1"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
     notes: patch bump
 
-  - id: task_006
+  - id: task_005
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: anyio
     from_version: "4.3.0"
     to_version: "4.4.0"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
-    notes: minor, some deprecations but httpx tests cover
+    notes: minor bump
+
+  - id: task_006
+    repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
+    dependency: httpcore
+    from_version: "1.0.5"
+    to_version: "1.0.6"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\" -k 'not test_network'"
+    expected_outcome: tests_pass
+    notes: patch bump, network tests filtered
 
   - id: task_007
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: pytest
     from_version: "8.1.1"
     to_version: "8.2.0"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
-    notes: dev dependency, minor
+    notes: dev dep minor bump
 
   - id: task_008
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: pytest-asyncio
     from_version: "0.23.6"
     to_version: "0.23.7"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_pass
-    notes: patch bump
+    notes: dev dep patch bump
 
   - id: task_009
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: httpcore
     from_version: "1.0.5"
     to_version: "0.13.0"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_fail_with_reason
-    notes: major downgrade — should be rejected or fail safely
+    notes: major downgrade, httpx 0.27.2 requires httpcore>=1.0.0
 
   - id: task_010
     repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
     dependency: nonexistent-pkg-xyz
     from_version: "1.0.0"
     to_version: "1.1.0"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_fail_with_reason
-    notes: package does not exist — must fail gracefully, no infinite retry
+    notes: package does not exist

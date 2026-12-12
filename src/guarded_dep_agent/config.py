@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     tracing_enabled: int = 0
     phoenix_collector_endpoint: str = "http://localhost:6006"
 
-    sandbox_image: str = "python:3.11-slim"
+    sandbox_image: str = "guarded-dep-agent-sandbox:0.1.0"
     sandbox_network_whitelist: str = "pypi.org,files.pythonhosted.org"
 
     max_steps: int = 30

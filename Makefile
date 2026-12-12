@@ -25,3 +25,6 @@ phoenix:
 	docker run -d --name phoenix -p 6006:6006 -p 4317:4317 \
 		-e PHOENIX_ENABLE_AUTH=false arizephoenix/phoenix:latest
 	@echo "Phoenix UI: http://localhost:6006"
+
+sandbox-image:
+	docker build -t guarded-dep-agent-sandbox:0.1.0 sandbox/

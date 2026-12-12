@@ -7,9 +7,9 @@ benchmark:
     full: 10      # local pre-push
 
   task_success_rate:
-    threshold: 0.80
-    observed: 0.90
-    delta: -0.10
+    threshold: 0.85
+    observed: 1.00
+    delta: -0.15
 
   no_hang_rate:
     threshold: 1.00   # zero hangs, hard requirement

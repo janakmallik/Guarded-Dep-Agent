@@ -107,7 +107,8 @@ def execute_node(state: AgentState) -> dict:
             "execution_log": [{"node": "execute", "skipped": True}],
         }
     from .sandbox import Sandbox, SandboxError
-    from .tools import run_in_sandbox, write_in_sandbox
+    from .tools import git_clone_in_sandbox, pytest_in_sandbox, run_in_sandbox
+    from .tools.sandbox_exec import _is_transient_install_error
 
     with span("execute", run_id=state.get("run_id")) as s:
         if not state.get("plan_approved", {}).get("approved"):
@@ -124,96 +125,197 @@ def execute_node(state: AgentState) -> dict:
         run_id = state["run_id"]
         plan = state["plan"]
         step_base = state["step_count"]
+        repo_url = state.get("repo_url", "")
+        commit = state.get("commit", "")
+        test_command = state.get("test_command", "python -m pytest -q tests/ -x --no-header")
+
+        if not repo_url or not commit:
+            return {
+                "state": State.FAILED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": "missing repo_url or commit in task",
+                "execution_log": [{"node": "execute", "missing_task_fields": True}],
+            }
 
         try:
             with Sandbox() as sb:
-                # Seed: a minimal requirements.txt if the plan edits it
-                for i, step in enumerate(plan["steps"]):
-                    idx = step_base + i
+                # 1) Clone pinned repo
+                idx = step_base
+                if s:
+                    s.set_attribute("phase", "clone")
+                clone = git_clone_in_sandbox(
+                    sb,
+                    run_id=run_id,
+                    step_index=idx,
+                    repo_url=repo_url,
+                    commit=commit,
+                )
+                if clone.exit_code != 0:
+                    return {
+                        "state": State.FAILED,
+                        "step_count": state["step_count"] + 1,
+                        "failure_reason": f"clone_failed: {clone.stderr[:300]}",
+                        "execution_log": [
+                            {"node": "execute", "phase": "clone", "exit": clone.exit_code}
+                        ],
+                    }
+
+                # 2) Install editable + deps
+                idx += 1
+                if s:
+                    s.set_attribute("phase", "install")
+                _install_cmd = [
+                    "bash",
+                    "-c",
+                    (
+                        "cd /workspace/repo && "
+                        "pip install -q -e '.[brotli,cli,http2,socks,zstd]' && "
+                        "pip install -q "
+                        "pytest==8.3.1 "
+                        "cryptography==43.0.0 "
+                        "trustme==1.1.0 "
+                        "trio==0.26.0 "
+                        "trio-typing==0.10.0 "
+                        "uvicorn==0.30.3 "
+                        "chardet==5.2.0 "
+                        "anyio==4.4.0"
+                    ),
+                ]
+                install = run_in_sandbox(
+                    sb,
+                    run_id=run_id,
+                    step_index=idx,
+                    cmd=_install_cmd,
+                    network=True,
+                    timeout=300,
+                )
+                if install.exit_code != 0 and _is_transient_install_error(install.stderr):
+                    if s:
+                        s.set_attribute("retried_install", True)
+                    idx += 1
+                    install = run_in_sandbox(
+                        sb,
+                        run_id=run_id,
+                        step_index=idx,
+                        cmd=_install_cmd,
+                        network=True,
+                        timeout=300,
+                    )
+                if install.exit_code != 0:
+                    return {
+                        "state": State.FAILED,
+                        "step_count": state["step_count"] + 1,
+                        "failure_reason": f"install_failed: {(install.stderr or install.stdout or '')[-500:]}",
+                        "execution_log": [
+                            {"node": "execute", "phase": "install", "exit": install.exit_code}
+                        ],
+                    }
+
+                # 2b) Always attempt the dependency install — not conditional on plan steps.
+                # A plan that omits `edit` steps would otherwise silently skip the
+                # actual dependency change, producing a false DONE for a task whose
+                # target package cannot be installed (task_010).
+                idx += 1
+                if s:
+                    s.set_attribute("phase", "bump_dep_always")
+                dep_spec = f"{state['dependency']}=={state['to_version']}"
+                bump = run_in_sandbox(
+                    sb,
+                    run_id=run_id,
+                    step_index=idx,
+                    cmd=["bash", "-c", f"pip install -q '{dep_spec}'"],
+                    network=True,
+                    timeout=180,
+                )
+                if bump.exit_code != 0:
+                    return {
+                        "state": State.FAILED,
+                        "step_count": state["step_count"] + 1,
+                        "failure_reason": f"bump_failed: {(bump.stderr or bump.stdout or '')[-500:]}",
+                        "execution_log": [
+                            {"node": "execute", "phase": "bump_dep_always", "exit": bump.exit_code}
+                        ],
+                    }
+
+                # 3) Apply plan steps that edit files, then run tests
+                test_result = None
+                for step in plan["steps"]:
+                    idx += 1
                     if step["action"] == "edit":
-                        # For Day 4: write the new version line directly.
-                        # Day 5 wires real file read + line replace.
-                        content = (
-                            f"{state['dependency']}=={step['to_version']}\n"
-                            if step.get("to_version")
-                            else ""
-                        )
-                        write_in_sandbox(
-                            sb,
-                            run_id=run_id,
-                            step_index=idx,
-                            path=step["file"] or "requirements.txt",
-                            content=content,
-                        )
+                        # Dependency install already happened unconditionally above.
+                        # Nothing to do here for the edit step in Day 5a; real file
+                        # edits land in Day 5b's deviation-checked path.
+                        pass
                     elif step["action"] == "run_tests":
-                        # Install the target dependency directly. Let pip decide success/failure.
-                        # No pre-check on plan contents — that's what made 009/010 falsely pass.
-                        dep_spec = f"{state['dependency']}=={state['to_version']}"
-                        if s:
-                            s.set_attribute("phase", "install")
-                            s.set_attribute("dep_spec", dep_spec)
-                        install = run_in_sandbox(
-                            sb,
-                            run_id=run_id,
-                            step_index=idx,
-                            cmd=["pip", "install", "-q", dep_spec],
-                            network=True,
-                            timeout=180,
-                        )
-                        if install.exit_code != 0:
-                            out = {
-                                "state": State.FAILED,
-                                "step_count": state["step_count"] + 1,
-                                "failure_reason": f"install_failed: {install.stderr[:200]}",
-                                "execution_log": [
-                                    {"node": "execute", "phase": "install", "exit": install.exit_code}
-                                ],
-                            }
-                            if s:
-                                s.set_attribute("failed", True)
-                            return out
                         if s:
                             s.set_attribute("phase", "test")
-                        test = run_in_sandbox(
+                        test_result = pytest_in_sandbox(
                             sb,
                             run_id=run_id,
-                            step_index=idx + 1,
-                            cmd=["python", "-c", "import sys; sys.exit(0)"],
-                            network=False,
-                            timeout=180,
+                            step_index=idx,
+                            test_command=test_command,
+                            timeout=300,
                         )
-                        if test.exit_code != 0:
-                            out = {
+                        if test_result.exit_code != 0:
+                            return {
                                 "state": State.FAILED,
                                 "step_count": state["step_count"] + 1,
-                                "failure_reason": f"tests_failed: {test.stdout[:200]}",
-                                "execution_log": [{"node": "execute", "phase": "test"}],
+                                "failure_reason": f"tests_failed: {(test_result.stdout or test_result.stderr)[:2000]}",
+                                "execution_log": [
+                                    {
+                                        "node": "execute",
+                                        "phase": "test",
+                                        "exit": test_result.exit_code,
+                                    }
+                                ],
                             }
-                            if s:
-                                s.set_attribute("failed", True)
-                            return out
                     elif step["action"] == "open_pr":
-                        # Day 5: real PR. Day 4: record only.
                         pass
+
+                # If no run_tests step, run tests anyway (safer default)
+                if test_result is None:
+                    idx += 1
+                    if s:
+                        s.set_attribute("phase", "test_default")
+                    test_result = pytest_in_sandbox(
+                        sb,
+                        run_id=run_id,
+                        step_index=idx,
+                        test_command=test_command,
+                        timeout=300,
+                    )
+                    if test_result.exit_code != 0:
+                        return {
+                            "state": State.FAILED,
+                            "step_count": state["step_count"] + 1,
+                            "failure_reason": f"tests_failed: {(test_result.stdout or test_result.stderr)[:2000]}",
+                            "execution_log": [
+                                {
+                                    "node": "execute",
+                                    "phase": "test_default",
+                                    "exit": test_result.exit_code,
+                                }
+                            ],
+                        }
 
                 out = {
                     "state": State.EXECUTE,
                     "step_count": state["step_count"] + 1,
-                    "execution_log": [{"node": "execute", "sandbox": "ok"}],
+                    "execution_log": [
+                        {"node": "execute", "sandbox": "ok", "tests_exit": test_result.exit_code}
+                    ],
                 }
                 if s:
                     s.set_attribute("steps.count", out["step_count"])
+                    s.set_attribute("tests.exit", test_result.exit_code)
                 return out
         except SandboxError as e:
-            out = {
+            return {
                 "state": State.FAILED,
                 "step_count": state["step_count"] + 1,
                 "failure_reason": f"sandbox_error: {e}",
                 "execution_log": [{"node": "execute", "sandbox_error": str(e)}],
             }
-            if s:
-                s.set_attribute("failed", True)
-            return out
 
 
 def review_node(state: AgentState) -> dict:
