@@ -73,3 +73,7 @@ chmod +x .git/hooks/pre-push
 
 - Python 3.14 + `psycopg_pool`: `PythonFinalizationError` at exit unless
   `atexit.register(close_pool)` is called. Fixed on Day 2.
+- **Pre-push hook requires `.venv`.** The hook invokes `.venv/bin/python3`
+  by absolute path because git hooks do not inherit the interactive shell's
+  venv activation. If you delete or rename `.venv`, the hook will fail
+  loudly and refuse to push.
