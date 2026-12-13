@@ -39,6 +39,41 @@ Filled in Day 5.
 |---|---|---|
 | _pending benchmark_ | — | — |
 
+## Idempotency (kill test)
+
+An interrupted run resumes without duplicating its external side effect.
+
+```
+=== step 1: start run with --inject-open-pr ===
+run_id=8b2b9b8d-2e0b-4a96-8889-9e902aa92b40
+
+=== step 2: approve plan (kill hook fires during execute) ===
+[kill-hook] SIGKILL at phase=after_write pid=...
+kill fired (rc=-9)
+
+=== step 3: post-kill state ===
+files: 1, action_log rows: 0
+
+=== step 4: resume (open_pr re-executes) ===
+state: State.REVIEW, paused at: pr_approval
+
+=== step 5: approve PR ===
+state: State.DONE
+
+=== step 6: final assertions ===
+files: 1, action_log rows: 1
+
+PASS: 1 file, 1 row, DONE.
+```
+
+The kill lands **after** the file is written but **before** the DB row is
+recorded — the most dangerous window. Resume finds no row, re-executes,
+overwrites with identical content, inserts the row. The external side
+effect happens exactly once.
+
+Concurrent variant: four processes race on the same `run_id`, `action_log`'s
+primary-key constraint produces one row, one file, zero crashes.
+
 ## Limitations
 
 Filled in Day 8.

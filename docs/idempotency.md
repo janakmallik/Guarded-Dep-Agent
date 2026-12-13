@@ -56,16 +56,32 @@ produces one row.
   killed write leaves either the complete file or nothing — never a
   half-written JSON.
 
+## What IS proven (Day 6b)
+
+- **Kill during `open_pr` after the file write, before `record_action`.**
+  File exists, DB row does not. Resume re-executes `open_pr`, overwrites
+  the file with identical content, inserts the row. Final: 1 file, 1 row.
+  Transcript: `scripts/test_idempotency.py`. First attempt at this test
+  failed because the CLI's default `test_command` didn't include
+  `-m "not network"` — execute failed on a network test before reaching
+  `open_pr`. Fixed in `main.py`.
+- **Concurrent `open_pr` from multiple processes on the same `run_id`.**
+  Four processes start simultaneously, each writes its own
+  `<run_id>.json.tmp.<pid>`. Each replaces atomically to the final path.
+  `action_log`'s primary-key constraint produces 1 row. Final: 1 file,
+  1 row, 0 crashes. Transcript: `scripts/test_concurrent_open_pr.py`.
+  First attempt crashed three of four processes (shared `.tmp` race) —
+  see Incident 5.
+
 ## What is NOT proven
 
 - **Real GitHub PR creation.** The benchmark writes a descriptor file, not
   a real PR. The idempotency logic is identical, but the real GitHub API
   would need rate-limit handling and PAT management on top.
-- **Crash during `record_action` itself.** If the process is killed after
-  the file write but before `record_action`, resume would find no key and
-  re-execute. The file would be overwritten with identical content — net
-  effect is one PR with correct content, so functionally idempotent, but
-  the audit trail would show one row (from the successful insert on resume).
-  A stricter design would use a two-phase commit (write key first, then
-  effect), at the cost of an "intent to act" row that may not correspond
-  to a completed effect. Not implemented.
+- **Crash during `record_action` itself** (specifically, Postgres rollback
+  after SIGKILL). LangGraph's checkpointer + psycopg's transaction
+  semantics guarantee either-commit-or-rollback, but no test exercises
+  a mid-transaction SIGKILL. Trust the DB; don't trust the process.
+- **Double-resume** (two `approve` commands racing on the same `run_id`).
+  LangGraph's checkpointer has a lock, but we don't test the specific
+  race. A production system should add an advisory lock at the CLI layer.

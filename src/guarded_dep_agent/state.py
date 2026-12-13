@@ -66,6 +66,7 @@ class AgentState(TypedDict, total=False):
     commit: str
     test_command: str
     deviation_inject: str
+    inject_open_pr: bool
 
     # control
     state: State

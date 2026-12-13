@@ -197,3 +197,31 @@ actions are allowed to re-run on resume.
   is really asking for.
 - The kill test (Day 6b) kills during `open_pr`, not during `pip install` —
   because that's where idempotency actually matters.
+
+---
+
+## ADR-007: Per-process tmp files for atomic writes
+
+**Context.** `open_pr` writes a descriptor file atomically via
+`os.replace(tmp, final)`. Initial implementation used `<run_id>.json.tmp`
+as the tmp path — a single shared path.
+
+**Decision.** Tmp filename includes `os.getpid()`:
+`<run_id>.json.tmp.<pid>`.
+
+**Rationale.**
+- `os.replace` is atomic only if the source file exists at replace time.
+- Concurrent writers to the same tmp path race: writer A writes tmp,
+  writer B overwrites tmp, A's replace fails (source moved), B's replace
+  succeeds. Three of four concurrent processes crashed in the test.
+- Per-process tmp files make each writer's replace independent. Last
+  writer wins with identical content. No crash, same outcome.
+- `try/finally` cleans up orphan tmp files if a process dies mid-write.
+
+**Alternatives considered.** File locking (heavier, filesystem-dependent),
+serialized writes via a queue (overkill for one file per run), no atomic
+write at all (leaves half-written files on kill — rejected, defeats the
+whole idempotency claim).
+
+**Consequences.** Small disk overhead (one tmp file per concurrent writer,
+cleaned up in finally). Zero behavior change for the single-writer case.

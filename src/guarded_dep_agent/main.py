@@ -36,7 +36,12 @@ def run(
     to_version: str = "2.31.0",
     repo_url: str = "https://github.com/encode/httpx.git",
     commit: str = "0.27.2",
-    test_command: str = "python -m pytest -q tests/ -x --no-header",
+    test_command: str = 'python -m pytest -q tests/ -x --no-header -W ignore -m "not network"',
+    inject_open_pr: bool = typer.Option(
+        False,
+        "--inject-open-pr",
+        help="Force an open_pr step into the plan (test harness for Day 6b kill test)",
+    ),
 ):
     graph = _graph()
     run_id = str(uuid.uuid4())
@@ -56,6 +61,8 @@ def run(
         "token_count": 0,
         "execution_log": [],
         "deviations": [],
+        "plan_attempts": 0,
+        "inject_open_pr": inject_open_pr,
     }
     final = graph.invoke(initial, config=config)
     print(f"[bold green]run_id:[/] {run_id}")

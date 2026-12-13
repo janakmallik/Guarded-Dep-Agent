@@ -57,3 +57,50 @@ Real incidents from development and benchmarking. Not synthetic.
 - Before: task_011 `final_state: DONE, failure_reason: deviation` (stale); task_010 false-positive deviation
 - After: task_011 `FAILED, tests_failed, deviation_fired: true`; task_010 `FAILED, plan_incomplete, deviation_fired: false`
 - Benchmark `deviations_fired`: 2 → 1 (only task_011 deviates, as designed)
+
+## Incident 4: Sandbox-internal cache lied to resume (2026-12-13)
+
+**Task:** task_011 during Day 5b development.
+
+**Symptom:** `task_011` first attempt: `final_state: DONE`, `failure_reason: deviation`. `execute_node` returned deviation, but the graph kept running because `AWAIT_APPROVAL` didn't call `interrupt()`. Second attempt: `tests_failed: cd: /workspace/repo: No such file or directory` because resume re-executed `execute_node` from the top, got a cache-hit on `git_clone_in_sandbox`, but the new sandbox container had no `/workspace/repo` — the cache lied about container state.
+
+**Root cause:** Two bugs stacking.
+1. **Interrupt placement.** Deviation was checked inside `execute_node`, so `interrupt()` tore down the sandbox. Resume started a fresh container with no clone. Any mid-execution interrupt breaks the sandbox.
+2. **Cache semantics.** The `action_log` cache was used to skip re-execution, but the cache survives process death and the container doesn't. A cache-hit for `clone` returned success on a container that never cloned.
+
+**Fix:** Two architectural changes.
+1. Deviation moved from execution-check to plan-validation. New `validate_plan` node runs before `await_approval`, before any sandbox exists. Mid-execution deviation interrupts are gone.
+2. Established the sandbox-internal vs external distinction (ADR-006). Sandbox-internal actions are not cached for skip; they re-execute on resume. Only external actions (`open_pr`, future webhooks) use `action_log` for idempotency.
+
+**Before/after:**
+- Before: task_011 `DONE` with stale `failure_reason: deviation`, silent cache-lie on resume
+- After: task_011 `FAILED, tests_failed, deviation_fired: true`, resumes cleanly
+- Benchmark: `deviations_fired: 2 → 1` (only task_011 fires, as designed)
+- Idempotency: Day 6b proves 1 file / 1 row across kill, 1 file / 1 row across concurrency
+
+## Incident 5: Concurrent `open_pr` .tmp race (2026-12-14)
+
+**Task:** Day 6b, `scripts/test_concurrent_open_pr.py` first run.
+
+**Symptom:** Four processes called `open_pr` for the same `run_id`. All four wrote to the same `.tmp` file (`<run_id>.json.tmp`). Three crashed with `FileNotFoundError: '<run_id>.json.tmp' -> '<run_id>.json'` on `os.replace` — another process had already moved or rewritten the file between write and replace.
+
+**Root cause:** The `.tmp` filename was not unique per writer. `os.replace` is atomic per-file, but only if the source file still exists when the replace runs. Concurrent writers to the same tmp path race: writer A writes, writer B overwrites, writer A's replace finds a moved file, writer B's replace succeeds. The test still reported PASS because `action_log`'s primary-key constraint kept rows at 1 and the surviving file was correct — but three processes crashed, which is not "working."
+
+**Discovery:** The concurrent test — the test's PASS was preceded by three tracebacks in the subprocess output. Only by reading the full log, not just the assertion result, did the race become visible. This is why the test exists.
+
+**Fix:** `.tmp` filename includes `os.getpid()` — each process writes its own tmp file, each replaces atomically to the final path, last writer wins with identical content. Added `try/finally` cleanup so a crashed process doesn't leave orphan tmp files.
+
+```python
+tmp = path.with_suffix(f".json.tmp.{os.getpid()}")
+try:
+    tmp.write_text(json.dumps(payload, indent=2))
+    os.replace(tmp, path)
+finally:
+    if tmp.exists():
+        tmp.unlink(missing_ok=True)
+```
+
+**Before/after:**
+- Before: 4 concurrent calls → 1 file, 1 row, but 3 crashed processes
+- After: 4 concurrent calls → 1 file, 1 row, 0 crashes
+

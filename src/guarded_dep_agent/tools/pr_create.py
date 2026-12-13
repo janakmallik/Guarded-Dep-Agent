@@ -41,6 +41,8 @@ def open_pr(
     if prev is not None:
         return prev["payload"]
 
+    _kill_if_phase("before_write")
+
     PR_DIR.mkdir(parents=True, exist_ok=True)
     path = PR_DIR / f"{run_id}.json"
     payload = {
@@ -52,9 +54,15 @@ def open_pr(
         "to_version": to_version,
         "status": "open",
     }
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, indent=2))
-    os.replace(tmp, path)
+    tmp = path.with_suffix(f".json.tmp.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2))
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    _kill_if_phase("after_write")
 
     record_action(
         key,
@@ -63,4 +71,17 @@ def open_pr(
         action_type="pr_create",
         payload=payload,
     )
+    _kill_if_phase("after_record")
     return payload
+
+
+def _kill_if_phase(phase: str) -> None:
+    """Test harness: kill the process at a named phase. No-op unless env set."""
+    import signal
+    import sys
+
+    if os.environ.get("KILL_AT_PHASE") != phase:
+        return
+    print(f"[kill-hook] SIGKILL at phase={phase} pid={os.getpid()}", flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(1)  # unreachable, but silences type checkers

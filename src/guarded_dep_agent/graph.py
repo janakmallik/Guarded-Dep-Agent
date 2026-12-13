@@ -56,6 +56,20 @@ def plan_node(state: AgentState) -> dict:
             if s:
                 s.set_attribute("failed", True)
             return out
+        if state.get("inject_open_pr"):
+            plan_dict = plan.model_dump()
+            plan_dict["steps"].append(
+                {
+                    "action": "open_pr",
+                    "file": None,
+                    "from_version": None,
+                    "to_version": None,
+                    "scope": None,
+                }
+            )
+            plan = type(plan).model_validate(plan_dict)
+            if s:
+                s.set_attribute("injected_open_pr", True)
         out = {
             "state": State.PLAN,
             "step_count": state["step_count"] + 1,
