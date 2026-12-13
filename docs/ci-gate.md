@@ -41,7 +41,7 @@ vs tests_fail_with_reason) and by the deviation check.
 
 ## Current state (Day 5a)
 
-- Gate command: `python3 eval/ci_gate.py --full` → 10 tasks, real Docker sandbox, real pytest
+- Gate command: `python3 eval/ci_gate.py --full` → 11 tasks, real Docker sandbox, real pytest
 - Thresholds: `task_success_rate 1.00`, `no_hang_rate 1.00`
 - `execute_node` clones httpx at a pinned tag, installs `.[brotli,cli,http2,socks,zstd]`, bumps the target dependency unconditionally, runs pytest with `-m "not network"`
 - Install retries once on transient-network errors (`ProtocolError`, `ReadTimeout`, etc.); non-transient failures propagate immediately
