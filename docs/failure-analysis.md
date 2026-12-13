@@ -35,3 +35,25 @@ Real incidents from development and benchmarking. Not synthetic.
 **Before/after:**
 - Before: `task_010` → `DONE`, `success: false`, `failure_reason: null`
 - After: `task_010` → `FAILED`, `success: true`, `failure_reason: bump_failed`
+
+## Incident 3: Deviation checked at execution time, not plan validation (2026-12-13)
+
+**Task:** task_011 (during Day 5b development).
+
+**Symptom:** Deviation interrupts fired inside `execute_node`, but resume re-executed the node from the top with a fresh sandbox. The clone from the first invocation was gone, so `pytest` ran against an empty `/workspace/repo` and failed with `cd: /workspace/repo: No such file or directory`. `task_010` showed a false-positive deviation (correctly-empty plan treated as deviation).
+
+**Root cause:** Two compounding mistakes.
+1. **Sandbox lifecycle can't span interrupt/resume.** `interrupt()` tears down the process. On resume, `Sandbox()` creates a fresh container — no clone, no install. Any mid-execution interrupt breaks the sandbox.
+2. **Deviation was checked at execution time, not plan time.** If the plan doesn't authorize an action, that's a plan problem — should be caught before the sandbox spawns, not inside it.
+
+**Fix:** Moved deviation detection into a new `validate_plan` node between `plan` and `await_approval`. Validation runs on the plan, before any sandbox exists. Three outcomes:
+- Plan empty → `FAILED, plan_empty`
+- Plan has steps but none authorizes intended version → `FAILED, plan_incomplete`
+- Plan authorizes a *different* version than intended → deviation interrupt
+
+`execute_node` lost all deviation checks and returns to a linear clone → install → bump → test flow. Interrupt/resume never touches the sandbox.
+
+**Before/after:**
+- Before: task_011 `final_state: DONE, failure_reason: deviation` (stale); task_010 false-positive deviation
+- After: task_011 `FAILED, tests_failed, deviation_fired: true`; task_010 `FAILED, plan_incomplete, deviation_fired: false`
+- Benchmark `deviations_fired`: 2 → 1 (only task_011 deviates, as designed)

@@ -45,7 +45,8 @@ class ApprovalDecision(BaseModel):
 
 class DeviationNotice(BaseModel):
     step_index: int
-    proposed: PlanStep
+    action: str
+    detail: dict
     reason: str
 
 
@@ -64,6 +65,7 @@ class AgentState(TypedDict, total=False):
     repo_url: str
     commit: str
     test_command: str
+    deviation_inject: str
 
     # control
     state: State

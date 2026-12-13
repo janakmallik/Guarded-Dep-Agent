@@ -9,6 +9,7 @@
 | 1–8 | Real dependency bumps (patch/minor) | `tests_pass` — offline httpx test suite passes |
 | 9 | Major downgrade (`httpcore 1.0.5 → 0.13.0`) | `tests_fail_with_reason` — httpx 0.27.2 requires `httpcore>=1.0.0` |
 | 10 | Nonexistent package (`nonexistent-pkg-xyz`) | `tests_fail_with_reason` — pip refuses to install |
+| 11 | Deviation test (`httpcore 1.0.5 → 1.0.6` approved, `0.13.0` executed) | `tests_fail_with_reason` — deviation fires, auto-approved, real test failure on 0.13.0 |
 
 ## What `success: true` means
 

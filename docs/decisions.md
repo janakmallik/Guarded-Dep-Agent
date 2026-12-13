@@ -113,3 +113,43 @@ right idea, wrong scope for this project).
 
 **Consequences.** Every task pays ~1s container startup. `docker pull` must
 be a documented setup step. Accepted.
+
+---
+
+## ADR-005: Plan-level approval with structural deviation detection
+
+**Context.** After approving a plan, the agent executes autonomously.
+Without a deviation check, execution can differ from the approved plan
+(e.g., a prompt injection through a tool output causes the LLM to install
+a different package, or a bug causes it to write to a different file).
+
+**Decision.** Every tool call inside `execute_node` is checked against the
+approved plan's `steps`. On mismatch, the graph pauses and re-interrupts
+at `AWAIT_APPROVAL` with a `DeviationNotice`; the human sees what was
+attempted vs what was approved.
+
+The check is **structural** (inspect the command string), not **semantic**
+(diff the filesystem). `pip install <dep>==<version>` matches if the version
+matches an `edit` step's `to_version`. Test commands match if the plan has
+any `run_tests` step. Writes match if the path matches an `edit` step.
+
+**Rationale.**
+- **Structural is enough for the realistic attack.** A prompt injection
+  through tool output will cause the LLM to produce a *different command*,
+  not a different filesystem effect from the same command. Catching the
+  command is sufficient.
+- **Semantic checking is expensive and fragile.** Filesystem diffing
+  requires snapshotting, diffing, and defining "meaningful difference."
+  High cost, marginal benefit over structural checking.
+- **Interrupt + resume preserves the plan-level UX.** The human doesn't
+  re-approve every step, only deviations. That's the correct granularity.
+
+**Alternatives considered.** Per-action approval (rejected: fatigue),
+post-hoc audit log (rejected: too late for irreversible actions),
+semantic filesystem diffing (deferred: cost/benefit doesn't justify).
+
+**Consequences.** Some evasion paths are not caught (e.g., an injected
+instruction to `pip install <dep>==<version>` that matches the plan but
+with an `--index-url` pointing at an attacker's mirror — the command
+starts the same, so the check passes). This is documented as a known
+limitation; full argument validation is future work.

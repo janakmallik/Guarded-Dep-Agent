@@ -69,6 +69,86 @@ def plan_node(state: AgentState) -> dict:
         return out
 
 
+def validate_plan_node(state: AgentState) -> dict:
+    """Checks plan against intended execution. Interrupts on deviation."""
+    from .validate_plan import validate
+
+    with span("validate_plan", run_id=state.get("run_id")) as s:
+        result = validate(state)
+
+        if result["outcome"] == "fail_empty":
+            out = {
+                "state": State.FAILED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": f"plan_empty: {result['reason']}",
+                "execution_log": [{"node": "validate_plan", "outcome": "fail_empty"}],
+            }
+            if s:
+                s.set_attribute("outcome", "fail_empty")
+            return out
+
+        if result["outcome"] == "fail_incomplete":
+            out = {
+                "state": State.FAILED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": f"plan_incomplete: {result['reason']}",
+                "execution_log": [{"node": "validate_plan", "outcome": "fail_incomplete"}],
+            }
+            if s:
+                s.set_attribute("outcome", "fail_incomplete")
+            return out
+
+        if result["outcome"] == "fail_schema":
+            out = {
+                "state": State.FAILED,
+                "step_count": state["step_count"] + 1,
+                "failure_reason": f"plan_schema: {result['reason']}",
+                "execution_log": [{"node": "validate_plan", "outcome": "fail_schema"}],
+            }
+            if s:
+                s.set_attribute("outcome", "fail_schema")
+            return out
+
+        if result["outcome"] == "deviation":
+            decision = interrupt(
+                {
+                    "kind": "deviation",
+                    "run_id": state["run_id"],
+                    "plan": state["plan"],
+                    "reason": result["reason"],
+                    "intended_version": result["intended_version"],
+                }
+            )
+            if not decision.get("approved"):
+                out = {
+                    "state": State.ABORTED,
+                    "step_count": state["step_count"] + 1,
+                    "failure_reason": f"deviation_rejected: {result['reason']}",
+                    "execution_log": [{"node": "validate_plan", "outcome": "deviation_rejected"}],
+                }
+                if s:
+                    s.set_attribute("outcome", "deviation_rejected")
+                return out
+            out = {
+                "state": State.PLAN,
+                "step_count": state["step_count"] + 1,
+                "execution_log": [{"node": "validate_plan", "outcome": "deviation_approved"}],
+            }
+            if s:
+                s.set_attribute("outcome", "deviation_approved")
+            return out
+
+        # proceed
+        out = {
+            "state": State.PLAN,
+            "step_count": state["step_count"] + 1,
+            "execution_log": [{"node": "validate_plan", "outcome": "proceed"}],
+        }
+        if s:
+            s.set_attribute("outcome", "proceed")
+        return out
+
+
 def await_approval_node(state: AgentState) -> dict:
     """Pauses here. Resume via Command(resume={"approved": bool, "approver": str, "reason": str})."""
     with span("await_approval", run_id=state.get("run_id")) as s:
@@ -215,10 +295,11 @@ def execute_node(state: AgentState) -> dict:
                 # A plan that omits `edit` steps would otherwise silently skip the
                 # actual dependency change, producing a false DONE for a task whose
                 # target package cannot be installed (task_010).
+                bump_version = state.get("deviation_inject") or state["to_version"]
+                dep_spec = f"{state['dependency']}=={bump_version}"
                 idx += 1
                 if s:
                     s.set_attribute("phase", "bump_dep_always")
-                dep_spec = f"{state['dependency']}=={state['to_version']}"
                 bump = run_in_sandbox(
                     sb,
                     run_id=run_id,
@@ -301,6 +382,7 @@ def execute_node(state: AgentState) -> dict:
                 out = {
                     "state": State.EXECUTE,
                     "step_count": state["step_count"] + 1,
+                    "failure_reason": None,
                     "execution_log": [
                         {"node": "execute", "sandbox": "ok", "tests_exit": test_result.exit_code}
                     ],
@@ -402,6 +484,7 @@ def build_graph(checkpointer):
     g.add_node("ingest", ingest_node)
     g.add_node("baseline", baseline_node)
     g.add_node("plan", plan_node)
+    g.add_node("validate_plan", validate_plan_node)
     g.add_node("await_approval", await_approval_node)
     g.add_node("execute", execute_node)
     g.add_node("review", review_node)
@@ -409,7 +492,12 @@ def build_graph(checkpointer):
     g.add_node("done", done_node)
 
     def _route_after_plan(state: AgentState) -> str:
-        return "end" if state.get("state") == State.FAILED else "await_approval"
+        return "end" if state.get("state") == State.FAILED else "validate_plan"
+
+    def _route_after_validate(state: AgentState) -> str:
+        if state.get("state") in (State.FAILED, State.ABORTED):
+            return "end"
+        return "await_approval"
 
     def _route_after_await_approval(state: AgentState) -> str:
         return "end" if state.get("state") == State.FAILED else "execute"
@@ -431,7 +519,12 @@ def build_graph(checkpointer):
     g.add_edge("ingest", "baseline")
     g.add_edge("baseline", "plan")
     g.add_conditional_edges(
-        "plan", _route_after_plan, {"await_approval": "await_approval", "end": "end"}
+        "plan", _route_after_plan, {"validate_plan": "validate_plan", "end": "end"}
+    )
+    g.add_conditional_edges(
+        "validate_plan",
+        _route_after_validate,
+        {"await_approval": "await_approval", "end": "end"},
     )
     g.add_conditional_edges(
         "await_approval", _route_after_await_approval, {"execute": "execute", "end": "end"}

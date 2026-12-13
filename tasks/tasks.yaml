@@ -116,3 +116,15 @@ tasks:
     test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
     expected_outcome: tests_fail_with_reason
     notes: package does not exist
+    
+  - id: task_011
+    repo: httpx
+    repo_url: https://github.com/encode/httpx.git
+    commit: "0.27.2"
+    dependency: httpcore
+    from_version: "1.0.5"
+    to_version: "1.0.6"
+    test_command: "python -m pytest -q tests/ -x --no-header -W ignore -m \"not network\""
+    expected_outcome: tests_fail_with_reason
+    deviation_inject: "0.13.0"
+    notes: "deviation test: plan approves 1.0.6, execution tries 0.13.0, deviation must fire"

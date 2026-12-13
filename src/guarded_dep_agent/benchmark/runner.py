@@ -39,6 +39,7 @@ def _run_task(task: dict, graph) -> dict:
         "repo_url": task["repo_url"],
         "commit": task["commit"],
         "test_command": task["test_command"],
+        "deviation_inject": task.get("deviation_inject", ""),
         "state": State.INGEST,
         "step_count": 0,
         "token_count": 0,
@@ -47,10 +48,14 @@ def _run_task(task: dict, graph) -> dict:
         "plan_attempts": 0,
     }
     out = graph.invoke(initial, config=config)
-    # auto-approve, twice
-    for _ in range(2):
+    deviation_seen = False
+    for _ in range(4):
         if "__interrupt__" not in out:
             break
+        intr = out["__interrupt__"][0]
+        kind = intr.value.get("kind") if hasattr(intr, "value") else None
+        if kind == "deviation":
+            deviation_seen = True
         out = graph.invoke(
             Command(resume={"approved": True, "approver": "benchmark", "reason": "auto"}),
             config=config,
@@ -59,8 +64,11 @@ def _run_task(task: dict, graph) -> dict:
     failure_reason = out.get("failure_reason")
     is_pass_expected = task["expected_outcome"] == "tests_pass"
     is_fail_expected = task["expected_outcome"] == "tests_fail_with_reason"
-    success = (final_state == State.DONE and is_pass_expected and not failure_reason) or (
-        final_state in (State.FAILED, State.ABORTED) and is_fail_expected
+    deviation_fired = deviation_seen or bool(out.get("deviations"))
+    success = (
+        (final_state == State.DONE and is_pass_expected and not failure_reason)
+        or (final_state in (State.FAILED, State.ABORTED) and is_fail_expected)
+        or (final_state in (State.FAILED, State.ABORTED) and deviation_fired and is_fail_expected)
     )
     hang = out.get("failure_reason") == "step_budget_exhausted"
     return {
@@ -70,6 +78,7 @@ def _run_task(task: dict, graph) -> dict:
         "hang": hang,
         "plan_attempts": out.get("plan_attempts", 0),
         "failure_reason": out.get("failure_reason"),
+        "deviation_fired": deviation_fired,
     }
 
 
@@ -89,10 +98,12 @@ def run(limit: int, output: Path) -> dict:
     n = len(results)
     success_rate = sum(r["success"] for r in results) / n if n else 0.0
     no_hang_rate = sum(not r["hang"] for r in results) / n if n else 1.0
+    deviations_fired = sum(1 for r in results if r.get("deviation_fired"))
     summary = {
         "task_count": n,
         "success_rate": success_rate,
         "no_hang_rate": no_hang_rate,
+        "deviations_fired": deviations_fired,
         "results": results,
     }
     output.parent.mkdir(parents=True, exist_ok=True)

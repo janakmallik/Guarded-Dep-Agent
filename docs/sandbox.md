@@ -76,3 +76,7 @@ privilege" becomes enforced, not aspirational.
   for benchmark grading; would need parsing for CI annotations.
 - **No PR is opened.** The `open_pr` plan step is a no-op. Day 6 lands
   the actual PR creation after idempotency is proven.
+- **Deviation check is structural, not semantic.** See ADR-005. A pip
+  install matching the plan's version passes even if the command has
+  additional arguments (e.g., `--index-url`). Argument-level validation
+  is future work.

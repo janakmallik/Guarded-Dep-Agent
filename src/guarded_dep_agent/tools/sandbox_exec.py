@@ -73,8 +73,8 @@ def git_clone_in_sandbox(
     if prev is not None:
         return SandboxResult(
             exit_code=prev["payload"]["exit_code"],
-            stdout=prev["payload"]["stdout"],
-            stderr=prev["payload"]["stderr"],
+            stdout=prev["payload"].get("stdout", ""),
+            stderr=prev["payload"].get("stderr", ""),
         )
     # Single shell command: clone, checkout pinned SHA, confirm.
     # `--depth 1 --branch <tag>` is fastest for tags, but works only for branch/tag names,
@@ -99,6 +99,7 @@ def git_clone_in_sandbox(
             "repo_url": repo_url,
             "commit": commit,
             "exit_code": result.exit_code,
+            "stdout": result.stdout[:2000],
             "stderr": result.stderr[:2000],
         },
     )
