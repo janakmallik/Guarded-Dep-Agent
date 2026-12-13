@@ -187,7 +187,7 @@ def execute_node(state: AgentState) -> dict:
             "execution_log": [{"node": "execute", "skipped": True}],
         }
     from .sandbox import Sandbox, SandboxError
-    from .tools import git_clone_in_sandbox, pytest_in_sandbox, run_in_sandbox
+    from .tools import git_clone_in_sandbox, open_pr, pytest_in_sandbox, run_in_sandbox
     from .tools.sandbox_exec import _is_transient_install_error
 
     with span("execute", run_id=state.get("run_id")) as s:
@@ -351,7 +351,19 @@ def execute_node(state: AgentState) -> dict:
                                 ],
                             }
                     elif step["action"] == "open_pr":
-                        pass
+                        if s:
+                            s.set_attribute("phase", "pr_create")
+                        pr = open_pr(
+                            run_id=run_id,
+                            step_index=idx,
+                            repo_url=repo_url,
+                            commit=commit,
+                            dependency=state["dependency"],
+                            from_version=state["from_version"],
+                            to_version=state["to_version"],
+                        )
+                        if s:
+                            s.set_attribute("pr.run_id", pr["run_id"])
 
                 # If no run_tests step, run tests anyway (safer default)
                 if test_result is None:

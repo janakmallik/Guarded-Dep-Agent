@@ -26,3 +26,15 @@ This is why `task_success_rate: 1.0` is the correct baseline even though 2 of 10
 - `no_hang_rate: 1.0`
 - Task 9 fails with `AttributeError: module 'httpcore' has no attribute 'URL'` — real import error, correctly surfaced
 - Task 10 fails with `bump_failed: Could not find a version that satisfies the requirement nonexistent-pkg-xyz==1.1.0` — real pip refusal, correctly surfaced
+
+
+## PR creation (benchmark)
+
+`open_pr` writes a descriptor JSON to `eval/prs/<run_id>.json`. This is a
+stand-in for the real GitHub API call — the idempotency logic is identical
+(`<run_id>:pr_create` in `action_log`), but the benchmark doesn't need a
+PAT or GitHub rate-limit handling.
+
+The file is written atomically (`os.replace` from a `.tmp`), so a killed
+process leaves either the complete file or nothing. Resume finds either
+the file + the `action_log` row (skip) or neither (re-create).

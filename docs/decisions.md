@@ -153,3 +153,47 @@ instruction to `pip install <dep>==<version>` that matches the plan but
 with an `--index-url` pointing at an attacker's mirror — the command
 starts the same, so the check passes). This is documented as a known
 limitation; full argument validation is future work.
+
+---
+
+## ADR-006: Idempotency applies to external actions, not sandbox-internal ones
+
+**Context.** The portfolio spec asks for "kill the process mid-run, resume,
+prove no double execution." Taken literally, this would mean making every
+action idempotent — including `git clone` and `pip install` inside the
+sandbox.
+
+**Decision.** Only external actions are made idempotent. Sandbox-internal
+actions are allowed to re-run on resume.
+
+**Rationale.**
+- The sandbox is a Docker container destroyed on `Sandbox.__exit__`. On
+  resume, the container is fresh. There is nothing to be "double-executed"
+  inside it — the previous container's state is gone.
+- Trying to make sandbox-internal actions idempotent would require
+  persisting the container across process death, which defeats the
+  isolation model and creates its own state-corruption surface.
+- External side effects (PR creation, webhook, database write outside the
+  sandbox) are the real concern. Those are made idempotent via
+  `action_log` with `run_id`-prefixed keys.
+
+**Alternatives considered.**
+- **Persist the container between kill and resume.** Rejected: contradicts
+  the fresh-container-per-task design (see ADR-004), and the container's
+  lifetime is exactly one process invocation.
+- **Cache-hit skip everything, including sandbox internals.** Rejected:
+  the cache can lie (a "cached" clone result on a fresh container points
+  to a directory that doesn't exist). This was tested during Day 5b and
+  caused a silent test failure (`cd: /workspace/repo: No such file or directory`).
+  Sandbox internals must be re-run on resume — the cache is only an audit
+  trail, not a skip mechanism for them.
+
+**Consequences.**
+- `execute_node` may re-run `git clone`, `pip install`, `pytest` on resume.
+  Each is cheap (per-task cost: ~90s) and correct (the fresh container
+  needs it).
+- The idempotency guarantee is narrower but honest: "no external side
+  effect happens twice per `run_id`." That's the claim the portfolio spec
+  is really asking for.
+- The kill test (Day 6b) kills during `open_pr`, not during `pip install` —
+  because that's where idempotency actually matters.
