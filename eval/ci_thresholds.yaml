@@ -4,7 +4,7 @@
 benchmark:
   task_limit:
     smoke: 5      # GitHub Actions, CPU-safe
-    full: 10      # local pre-push
+    full: 11      # local pre-push (task_011 = deviation test)
 
   task_success_rate:
     threshold: 0.85
