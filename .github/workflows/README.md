@@ -1,22 +1,30 @@
 # Workflows
 
-## guarded-dep-agent-eval.yml
+No GitHub Actions workflows are active in this repo.
 
-Smoke gate: runs 5 benchmark tasks on every PR + push to main. CPU-only,
-no Docker, no GPU. Catches "the graph is broken" and "the plan schema is
-corrupted."
+The CI gate for Guarded-Dep-Agent is the **local pre-push hook**
+(`eval/pre-push-hook.sh`), installed to `.git/hooks/pre-push`. It runs
+the full 11-task benchmark against a real Docker sandbox on every push to
+`main`. Thresholds: `task_success_rate ≥ 0.85`, `no_hang_rate = 1.00`.
 
-Does NOT gate on:
-- Full 10-task success rate (needs Docker)
-- Idempotency (needs kill/resume test)
-- Prompt injection (needs attack fixtures)
+## Why pre-push, not GitHub Actions
 
-Those are enforced by the local pre-push hook (`eval/pre-push-hook.sh`),
-which is the strict gate for main-branch pushes.
+The gate runs 11 real Docker tasks (clone httpx, install with all extras,
+run pytest). Each task is 90–120s of wall-clock, mostly `pip install`
+against PyPI. On GitHub Actions' free tier this would consume ~20 minutes
+of compute per push — enough to hit the monthly limit in a single day of
+iterating.
 
-## Why two tiers
+The pre-push hook runs on the developer's machine, where Docker and the
+sandbox image are already present. It's faster (no cold container pulls),
+free, and enforces the gate on the only action that matters: pushing to
+`main`.
 
-Same reasoning as Project 1: GitHub Actions is fast + free but can't run
-Docker-heavy or GPU benchmarks; local pre-push is slower but has the full
-environment. Split is by what each tier can afford to run, not by
-importance.
+## What a GitHub Actions workflow WOULD run
+
+If you want to add one for CI on PRs (not main), the CPU-only smoke gate
+is: `python3 eval/ci_gate.py --smoke` (5 tasks, no reranker). It requires
+Docker-in-Docker on the runner, which is available on `ubuntu-latest`.
+The workflow isn't in this repo because the free tier cost/benefit
+doesn't justify it for a portfolio project — but the gate command exists
+and is tested.

@@ -31,29 +31,29 @@ file, one row, zero crashes).
 ## Architecture
 
 ```
-                       ┌──────────────────────────────────────┐
-                       │           Human approval              │
-                       │  (CLI / out-of-band; process exits)   │
-                       └──────┬───────────────────────▲───────┘
-                              │                       │
-   run ─▶ INGEST ─▶ BASELINE ─▶ PLAN ─▶ VALIDATE_PLAN ─▶ AWAIT_APPROVAL
-                                           │
-                                           │ (deviation — interrupt
-                                           │  pauses here, resume
-                                           │  continues with approval
-                                           │  or abort)
-                                           ▼
-                                      (human decides)
-                                                                │
-                                                                ▼
-                                              ┌─────────────▶ REVIEW
-                                              │                 │
-                                              │ (fail)          │ (tests pass)
-                                              │                 ▼
-                                              │       AWAIT_PR_APPROVAL
-                                              │                 │ (approved)
-                                              │                 ▼
-                                              └───────────▶  DONE
+                                 ┌────────────────────────┐
+                                 │    Human approval      │
+                                 │ (CLI or HTTP; process  │
+                                 │  exits at interrupts)  │
+                                 └───────────┬────────────┘
+                                             │
+   run ─▶ INGEST ─▶ BASELINE ─▶ PLAN ─▶ VALIDATE_PLAN ─▶ AWAIT_APPROVAL ─▶ EXECUTE
+                                             │                                  │
+                                             │ deviation                        ▼
+                                             │ (interrupt here)              REVIEW
+                                             ▼                                  │
+                                       (human decides)                          │
+                                       ├─ reject ─▶ ABORTED                     │
+                                       └─ approve ─▶ continue ──────────────────┤
+                                                                                │
+                                                      ┌─────────────────────────┤
+                                                      │ (tests pass)            │ (tests fail)
+                                                      ▼                         ▼
+                                              AWAIT_PR_APPROVAL              FAILED
+                                                      │
+                                                      │ approve
+                                                      ▼
+                                                    DONE
 ```
 
 Every state transition writes a checkpoint to Postgres. Approval is

@@ -74,8 +74,12 @@ privilege" becomes enforced, not aspirational.
 - **Test-result parsing is exit-code only.** A `pytest` exit 0 means tests
   passed. No structured result parsing (X failed, Y skipped). Acceptable
   for benchmark grading; would need parsing for CI annotations.
-- **No PR is opened.** The `open_pr` plan step is a no-op. Day 6 lands
-  the actual PR creation after idempotency is proven.
+- **`open_pr` writes a descriptor JSON, not a real GitHub PR.** The
+  idempotency logic is identical (`<run_id>:pr_create` in `action_log`),
+  but the benchmark doesn't need a PAT or GitHub rate-limit handling.
+  No task's LLM-generated plan includes `open_pr`; the kill test
+  (`scripts/test_idempotency.py`) injects it via `--inject-open-pr` to
+  exercise the code path deterministically. See `docs/idempotency.md`.
 - **Deviation check is structural, not semantic.** See ADR-005. A pip
   install matching the plan's version passes even if the command has
   additional arguments (e.g., `--index-url`). Argument-level validation
