@@ -9,3 +9,4 @@ eval/results_*.json
 *.egg-info/
 src/*.egg-info/
 start_up_next_time.md
+tests/__pycache__/
