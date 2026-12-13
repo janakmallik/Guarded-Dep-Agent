@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.git/
+.pytest_cache/
+.ruff_cache/
+eval/prs/
+eval/results_*.json
+.env
+*.egg-info/
+docs/
+tests/
+scripts/
+tasks/

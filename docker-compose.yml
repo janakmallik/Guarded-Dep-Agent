@@ -16,5 +16,44 @@ services:
       timeout: 3s
       retries: 10
 
+  approval:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: uvicorn guarded_dep_agent.approval.api:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_URL=postgresql://dep:dep@postgres:5432/dep_agent
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:8000/health\")'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Not a daemon. Override the command to run a specific task:
+    #   docker compose run --rm agent run --repo-url ... --dependency ...
+    entrypoint: ["guarded-dep-agent"]
+    command: ["--help"]
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_URL=postgresql://dep:dep@postgres:5432/dep_agent
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Sandbox containers need the host Docker socket.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
 volumes:
   pg_data:

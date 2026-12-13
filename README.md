@@ -11,14 +11,15 @@ plan better.
 
 ## Status
 
-Day 7 of 8. The full state machine, sandbox, plan validation, deviation
-detection, and idempotency guarantees work end-to-end. 11-task benchmark:
-`success_rate 1.00`, `no_hang_rate 1.00`, `deviations_fired 1`.
+**Complete.** 11-task benchmark: `success_rate 1.00`, `no_hang_rate 1.00`,
+`deviations_fired 1`. The pre-push hook runs the full 11-task benchmark
+on every push to `main`; thresholds are `task_success_rate ≥ 0.85`,
+`no_hang_rate = 1.00`.
 
-The pre-push hook runs the full 11-task benchmark on every push to `main`.
-Thresholds: `task_success_rate ≥ 0.85`, `no_hang_rate = 1.00`.
-
-Day 8 lands the deployment section and final resume bullet.
+The idempotency property is proven by `scripts/test_idempotency.py`
+(SIGKILL mid-`open_pr`, resume, one file, one DB row) and
+`scripts/test_concurrent_open_pr.py` (four concurrent processes, one
+file, one row, zero crashes).
 
 ## The one-sentence problem statement
 
@@ -36,10 +37,13 @@ Day 8 lands the deployment section and final resume bullet.
                        └──────┬───────────────────────▲───────┘
                               │                       │
    run ─▶ INGEST ─▶ BASELINE ─▶ PLAN ─▶ VALIDATE_PLAN ─▶ AWAIT_APPROVAL
-                                           │                    │
-                                           │ (deviation)        │ (approved)
-                                           ▼                    ▼
-                                     AWAIT_APPROVAL         EXECUTE
+                                           │
+                                           │ (deviation — interrupt
+                                           │  pauses here, resume
+                                           │  continues with approval
+                                           │  or abort)
+                                           ▼
+                                      (human decides)
                                                                 │
                                                                 ▼
                                               ┌─────────────▶ REVIEW
@@ -252,6 +256,18 @@ must be moved out of the node.**
   test and the concurrent test, not by the 11-task benchmark (no task's
   LLM-generated plan includes `open_pr`; the test harness injects it via
   `--inject-open-pr`).
+
+## Resume bullet
+
+**Guarded-Dep-Agent** — Reliable dependency-update agent with plan-level
+human approval and out-of-band resume (LangGraph + Postgres checkpointer).
+Structural deviation detection pauses execution on plan/action mismatch;
+human approves or rejects without holding a worker alive. Docker-sandboxed
+execution with per-task isolation and network gating; per-task external
+actions are idempotent across SIGKILL (proven by a kill-mid-PR test: 1
+file, 1 DB row after resume). 11-task benchmark on `httpx@0.27.2`:
+`success_rate 1.0`, `no_hang_rate 1.0`. Reuses Project 1's
+OpenTelemetry/Phoenix tracing and two-tier CI gate.
 
 ## Docs
 
