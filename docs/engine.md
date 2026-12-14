@@ -27,15 +27,48 @@ scheduling. Just a linear state loop with persistence.
 
 ## Why `recover` and `resume` are different
 
-`recover` continues from a checkpoint but does not touch the interrupt
-machinery. Useful for crash recovery: the process died, restart, pick up.
+`recover` continues from a checkpoint but does not require an interrupt.
+Useful for crash recovery: the process died, restart, pick up from the
+last commit. If the checkpoint has a pending interrupt, `recover` passes
+the resume value into state (`__resume_value__`) and re-dispatches — but
+it doesn't *require* one.
 
-`resume` continues from a *pending interrupt* — a handler explicitly
-halted waiting for external input. It passes `resume_value` into state
-as `__resume_value__` and re-dispatches the interrupted handler.
+`resume` is the strict form. It **requires** a `pending_interrupt`. If the
+run wasn't paused, `resume` returns `status="failed"` with reason
+`"no_pending_interrupt"`. This is the correct interface for a human
+decision: "I'm approving the plan" is only valid if a plan is pending.
 
-The names carry the distinction. `resume` internally calls `recover`
-for the non-interrupt case.
+### Semantics of resume
+
+1. Load checkpoint. If no `pending_interrupt` → `failed / no_pending_interrupt`.
+2. Set `state["__resume_value__"] = resume_value`.
+3. Re-dispatch the *interrupting handler* (`cp.current_node`) from the top.
+4. The handler inspects `__resume_value__` and decides what to do.
+5. On the next commit, `pending_interrupt` is cleared and `__resume_value__`
+   is removed from state before persisting.
+
+### The idempotency invariant
+
+A handler that returns `interrupt=...` **must be idempotent up to the
+interrupt point**. Any side effect performed before the interrupt will
+fire twice — once on the initial pass, once on the resume pass. The
+engine does not deduplicate. Use the consumer's `action_log` (see
+`docs/idempotency.md`) for deduplication of external side effects.
+
+This is a documented, tested behavior. See
+`tests/test_engine_interrupts.py::test_resume_approve_continues` — it
+asserts that the pre-interrupt side effect fires twice. Any change to
+re-execution semantics breaks that test loudly, which is the point.
+
+### The ADR-008 choice
+
+We chose re-execution (handler runs from the top on resume) over
+skip-re-execution (handler resumes from the interrupt point). Rationale
+in `docs/decisions.md` ADR-008. The one-line version: re-execution forces
+the handler author to answer "is this a fresh call or a resume?" at the
+top of the function, which is exactly the discipline that makes
+interrupt-based flows safe. Skip-re-execution hides that question in
+the engine.
 
 ## The commit boundary
 

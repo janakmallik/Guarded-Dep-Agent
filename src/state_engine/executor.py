@@ -240,6 +240,81 @@ def recover(
     )
 
 
+def resume(
+    run_id: str,
+    checkpointer: "Checkpointer",
+    handlers: dict[str, Handler],
+    resume_value: dict,
+) -> RunResult:
+    """Continue a run from a pending interrupt with a human decision.
+
+    Requires the run to have a pending_interrupt. If it doesn't, returns
+    status='failed' with reason 'no_pending_interrupt' — the caller passed
+    a decision for a run that wasn't waiting on anything.
+
+    The resume_value is placed in state['__resume_value__'] before the
+    interrupting handler is re-dispatched. The handler sees this and decides
+    what to do. The engine does not validate the resume_value's shape.
+
+    Idempotency invariant: any handler that returns interrupt=... must be
+    idempotent up to the interrupt point. Side effects before interrupt
+    will fire twice — once on the original pass, once on resume. Use
+    action_log or equivalent for deduplication (the engine does not
+    dedupe; see docs/engine.md and Incident 3).
+    """
+    cp = checkpointer.get(run_id)
+    if cp is None:
+        return RunResult(
+            run_id=run_id,
+            state={},
+            status="not_found",
+            interrupt_payload=None,
+            failed_reason=None,
+            version=0,
+        )
+
+    if cp.pending_interrupt is None:
+        return RunResult(
+            run_id=run_id,
+            state=cp.state,
+            status="failed",
+            interrupt_payload=None,
+            failed_reason="no_pending_interrupt",
+            version=cp.version,
+        )
+
+    if cp.state.get("__failed__"):
+        return RunResult(
+            run_id=run_id,
+            state=cp.state,
+            status="failed",
+            interrupt_payload=None,
+            failed_reason=cp.state["__failed__"],
+            version=cp.version,
+        )
+
+    if cp.state.get("__terminal__"):
+        return RunResult(
+            run_id=run_id,
+            state=cp.state,
+            status="completed",
+            interrupt_payload=None,
+            failed_reason=None,
+            version=cp.version,
+        )
+
+    state = dict(cp.state)
+    state["__resume_value__"] = resume_value
+    return _advance(
+        run_id=run_id,
+        state=state,
+        current_node=cp.current_node,
+        version=cp.version,
+        handlers=handlers,
+        checkpointer=checkpointer,
+    )
+
+
 def _advance(
     *,
     run_id: str,

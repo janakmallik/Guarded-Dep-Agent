@@ -7,7 +7,7 @@ Phase 3: resume() with interrupt semantics.
 """
 
 from .checkpointer import Checkpointer, ConcurrentResume, DuplicateRunId
-from .executor import recover, run, run_in_memory
+from .executor import recover, resume, run, run_in_memory
 from .types import (
     Checkpoint,
     EngineError,
@@ -30,6 +30,7 @@ __all__ = [
     "RunStatus",
     "RunSummary",
     "recover",
+    "resume",
     "run",
     "run_in_memory",
 ]
