@@ -1,43 +1,41 @@
 """Out-of-band approval HTTP endpoint.
 
-Separate process from the agent CLI. Runs an HTTP server that accepts
-approve/reject decisions and resumes the graph via Postgres checkpoint.
-
-Usage:
-    uvicorn guarded_dep_agent.approval.api:app --host 0.0.0.0 --port 8000
-
-Then from anywhere:
-    curl -X POST http://<host>:8000/approve/<run_id>
-    curl -X POST http://<host>:8000/reject/<run_id>
-
-Auth: none. Production would need an API key or OIDC. This is a demonstration
-that approval is out-of-band (agent process exits, approval process is
-separate), not a production-ready endpoint.
+Separate process from the agent CLI. Accepts approve/reject via HTTP and
+resumes the graph via state_engine.
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI, HTTPException
-from langgraph.types import Command
+from state_engine import Checkpointer, resume as engine_resume
 
-from ..checkpointer import get_checkpointer
-from ..graph import build_graph
+from ..config import get_settings
+from ..graph import HANDLERS
 
 app = FastAPI(title="Guarded-Dep-Agent Approval API")
 
+_checkpointer: Checkpointer | None = None
+
+
+def _cp() -> Checkpointer:
+    global _checkpointer
+    if _checkpointer is None:
+        _checkpointer = Checkpointer(get_settings().postgres_url)
+        _checkpointer.setup()
+    return _checkpointer
+
 
 def _resume(run_id: str, decision: dict) -> dict:
-    graph = build_graph(get_checkpointer())
-    config = {"configurable": {"thread_id": run_id}}
     try:
-        final = graph.invoke(Command(resume=decision), config=config)
+        result = engine_resume(run_id, _cp(), HANDLERS, decision)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"resume failed: {e}") from e
     return {
         "run_id": run_id,
-        "state": str(final.get("state")),
+        "status": result.status,
+        "state": str(result.state.get("state")),
         "paused_at": (
-            final["__interrupt__"][0].value.get("kind") if "__interrupt__" in final else None
+            (result.interrupt_payload or {}).get("kind") if result.status == "interrupted" else None
         ),
     }
 

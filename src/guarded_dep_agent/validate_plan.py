@@ -11,10 +11,10 @@ Three outcomes:
 
 from __future__ import annotations
 
-from .state import AgentState, Plan
+from .state import Plan
 
 
-def validate(state: AgentState) -> dict:
+def validate(state: dict) -> dict:
     """Pure validation. Returns either a deviation notice, or None for proceed,
     or a special '__empty__' sentinel for empty-plan failure.
     """

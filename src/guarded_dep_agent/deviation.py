@@ -16,10 +16,10 @@ the injected action doesn't match the plan, so it pauses.
 
 from __future__ import annotations
 
-from .state import AgentState, DeviationNotice, Plan
+from .state import DeviationNotice, Plan
 
 
-def check_write(state: AgentState, path: str) -> DeviationNotice | None:
+def check_write(state: dict, path: str) -> DeviationNotice | None:
     """Write action must match an approved `edit` step for this file."""
     plan = _plan(state)
     if plan is None:
@@ -35,7 +35,7 @@ def check_write(state: AgentState, path: str) -> DeviationNotice | None:
     )
 
 
-def check_exec(state: AgentState, cmd: list[str]) -> DeviationNotice | None:
+def check_exec(state: dict, cmd: list[str]) -> DeviationNotice | None:
     """Exec action must match a `run_tests` step OR be a dep-install for an approved edit."""
     plan = _plan(state)
     if plan is None:
@@ -78,7 +78,7 @@ def check_exec(state: AgentState, cmd: list[str]) -> DeviationNotice | None:
     )
 
 
-def _plan(state: AgentState) -> Plan | None:
+def _plan(state: dict) -> Plan | None:
     raw = state.get("plan")
     return Plan.model_validate(raw) if raw else None
 

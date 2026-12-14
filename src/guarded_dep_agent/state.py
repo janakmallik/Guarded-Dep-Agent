@@ -1,7 +1,14 @@
+"""Domain models for the agent.
+
+State is a plain dict now — state_engine owns the state shape. This module
+owns the domain vocabulary: State enum, Plan, PlanStep, ApprovalDecision,
+DeviationNotice. All Pydantic, all JSON-serializable.
+"""
+
 from __future__ import annotations
 
 from enum import Enum
-from typing import Annotated, Literal, TypedDict
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -17,9 +24,6 @@ class State(str, Enum):
     DONE = "DONE"
     ABORTED = "ABORTED"
     FAILED = "FAILED"
-
-
-TERMINAL_STATES = {State.DONE, State.ABORTED, State.FAILED}
 
 
 class PlanStep(BaseModel):
@@ -48,39 +52,3 @@ class DeviationNotice(BaseModel):
     action: str
     detail: dict
     reason: str
-
-
-def _append(left: list, right: list) -> list:
-    return left + right
-
-
-class AgentState(TypedDict, total=False):
-    # identity
-    run_id: str
-    task_id: str
-    repo_path: str
-    dependency: str
-    from_version: str
-    to_version: str
-    repo_url: str
-    commit: str
-    test_command: str
-    deviation_inject: str
-    inject_open_pr: bool
-
-    # control
-    state: State
-    step_count: int
-    token_count: int
-
-    # artifacts
-    baseline_test_output: str
-    plan: dict | None
-    plan_approved: ApprovalDecision | None
-    pr_approved: ApprovalDecision | None
-    deviations: Annotated[list[DeviationNotice], _append]
-    execution_log: Annotated[list[dict], _append]
-
-    # failure
-    failure_reason: str | None
-    plan_attempts: int

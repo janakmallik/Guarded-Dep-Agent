@@ -4,15 +4,33 @@ import atexit
 import uuid
 
 import typer
-from langgraph.types import Command
 from rich import print
+from state_engine import Checkpointer, resume as engine_resume, run as engine_run
 
-from .checkpointer import close_pool, get_checkpointer
-from .graph import build_graph
-from .state import AgentState, State
+from .config import get_settings
+from .graph import HANDLERS
+from .state import State
 from .tracing import init_tracing
 
-atexit.register(close_pool)
+_checkpointer: Checkpointer | None = None
+
+
+def _checkpointer_singleton() -> Checkpointer:
+    global _checkpointer
+    if _checkpointer is None:
+        _checkpointer = Checkpointer(get_settings().postgres_url)
+        _checkpointer.setup()
+    return _checkpointer
+
+
+def _close_checkpointer() -> None:
+    global _checkpointer
+    if _checkpointer is not None:
+        _checkpointer.close()
+        _checkpointer = None
+
+
+atexit.register(_close_checkpointer)
 
 app = typer.Typer(help="Guarded-Dep-Agent CLI")
 
@@ -21,11 +39,6 @@ app = typer.Typer(help="Guarded-Dep-Agent CLI")
 def _root():
     """Guarded-Dep-Agent CLI root."""
     pass
-
-
-def _graph():
-    init_tracing()
-    return build_graph(get_checkpointer())
 
 
 @app.command()
@@ -40,13 +53,15 @@ def run(
     inject_open_pr: bool = typer.Option(
         False,
         "--inject-open-pr",
-        help="Force an open_pr step into the plan (test harness for Day 6b kill test)",
+        help="Force an open_pr step into the plan (test harness)",
     ),
 ):
-    graph = _graph()
+    init_tracing()
+    cp = _checkpointer_singleton()
     run_id = str(uuid.uuid4())
-    config = {"configurable": {"thread_id": run_id}}
-    initial: AgentState = {
+
+    initial = {
+        "__entry__": "ingest",
         "run_id": run_id,
         "task_id": "manual",
         "repo_path": repo_path,
@@ -64,44 +79,39 @@ def run(
         "plan_attempts": 0,
         "inject_open_pr": inject_open_pr,
     }
-    final = graph.invoke(initial, config=config)
-    print(f"[bold green]run_id:[/] {run_id}")
-    print(f"[bold green]state:[/] {final.get('state')}")
-    if "__interrupt__" in final:
-        intr = final["__interrupt__"][0]
-        print(f"[bold yellow]paused at:[/] {intr.value.get('kind')}")
-        print(f"[bold yellow]resume with:[/] guarded-dep-agent approve {run_id}")
-    else:
-        print(f"[bold green]steps:[/] {final.get('step_count')}")
+
+    result = engine_run(initial, HANDLERS, cp, run_id=run_id)
+    _report(result, run_id)
 
 
 @app.command()
 def approve(run_id: str, approver: str = "human", reason: str = "looks good"):
-    graph = _graph()
-    config = {"configurable": {"thread_id": run_id}}
+    init_tracing()
+    cp = _checkpointer_singleton()
     decision = {"approved": True, "approver": approver, "reason": reason}
-    final = graph.invoke(Command(resume=decision), config=config)
-    _report(final, run_id)
+    result = engine_resume(run_id, cp, HANDLERS, decision)
+    _report(result, run_id)
 
 
 @app.command()
 def reject(run_id: str, approver: str = "human", reason: str = "rejected"):
-    graph = _graph()
-    config = {"configurable": {"thread_id": run_id}}
+    init_tracing()
+    cp = _checkpointer_singleton()
     decision = {"approved": False, "approver": approver, "reason": reason}
-    final = graph.invoke(Command(resume=decision), config=config)
-    _report(final, run_id)
+    result = engine_resume(run_id, cp, HANDLERS, decision)
+    _report(result, run_id)
 
 
-def _report(final: dict, run_id: str):
+def _report(result, run_id: str):
     print(f"[bold green]run_id:[/] {run_id}")
-    print(f"[bold green]state:[/] {final.get('state')}")
-    if "__interrupt__" in final:
-        intr = final["__interrupt__"][0]
-        print(f"[bold yellow]paused at:[/] {intr.value.get('kind')}")
+    print(f"[bold green]state:[/] {result.state.get('state')}")
+    if result.status == "interrupted":
+        payload = result.interrupt_payload or {}
+        print(f"[bold yellow]paused at:[/] {payload.get('kind')}")
         print(f"[bold yellow]resume with:[/] guarded-dep-agent approve {run_id}")
     else:
-        print(f"[bold green]steps:[/] {final.get('step_count')}")
+        print(f"[bold green]status:[/] {result.status}")
+        print(f"[bold green]steps:[/] {result.state.get('step_count')}")
 
 
 if __name__ == "__main__":

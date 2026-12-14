@@ -12,10 +12,10 @@ import uuid
 from pathlib import Path
 
 import yaml
-from langgraph.types import Command
+from state_engine import Checkpointer
 
-from ..checkpointer import close_pool, get_checkpointer
-from ..graph import build_graph
+from ..config import get_settings
+from ..graph import HANDLERS
 from ..state import State
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,10 +26,12 @@ def _load_tasks(limit: int) -> list[dict]:
     return data["tasks"][:limit]
 
 
-def _run_task(task: dict, graph) -> dict:
+def _run_task(task: dict, cp) -> dict:
+    from state_engine import resume as engine_resume, run as engine_run
+
     run_id = str(uuid.uuid4())
-    config = {"configurable": {"thread_id": run_id}}
     initial = {
+        "__entry__": "ingest",
         "run_id": run_id,
         "task_id": task["id"],
         "repo_path": f"/tmp/bench/{task['id']}",
@@ -46,54 +48,64 @@ def _run_task(task: dict, graph) -> dict:
         "execution_log": [],
         "deviations": [],
         "plan_attempts": 0,
+        "inject_open_pr": task.get("inject_open_pr", False),
     }
-    out = graph.invoke(initial, config=config)
+
+    result = engine_run(initial, HANDLERS, cp, run_id=run_id)
     deviation_seen = False
     for _ in range(4):
-        if "__interrupt__" not in out:
+        if result.status != "interrupted":
             break
-        intr = out["__interrupt__"][0]
-        kind = intr.value.get("kind") if hasattr(intr, "value") else None
-        if kind == "deviation":
+        payload = result.interrupt_payload or {}
+        if payload.get("kind") == "deviation":
             deviation_seen = True
-        out = graph.invoke(
-            Command(resume={"approved": True, "approver": "benchmark", "reason": "auto"}),
-            config=config,
+        result = engine_resume(
+            run_id,
+            cp,
+            HANDLERS,
+            {"approved": True, "approver": "benchmark", "reason": "auto"},
         )
-    final_state = out.get("state")
-    failure_reason = out.get("failure_reason")
+
+    final_state_str = result.state.get("state")
+    if isinstance(final_state_str, str):
+        final_state = State(final_state_str)
+    else:
+        final_state = final_state_str
+
+    failure_reason = result.state.get("failure_reason")
     is_pass_expected = task["expected_outcome"] == "tests_pass"
     is_fail_expected = task["expected_outcome"] == "tests_fail_with_reason"
-    deviation_fired = deviation_seen or bool(out.get("deviations"))
+    deviation_fired = deviation_seen or bool(result.state.get("deviations"))
     success = (
         (final_state == State.DONE and is_pass_expected and not failure_reason)
         or (final_state in (State.FAILED, State.ABORTED) and is_fail_expected)
         or (final_state in (State.FAILED, State.ABORTED) and deviation_fired and is_fail_expected)
     )
-    hang = out.get("failure_reason") == "step_budget_exhausted"
+    hang = failure_reason == "step_budget_exhausted"
     return {
         "task_id": task["id"],
         "final_state": final_state.value if final_state else None,
         "success": success,
         "hang": hang,
-        "plan_attempts": out.get("plan_attempts", 0),
-        "failure_reason": out.get("failure_reason"),
+        "plan_attempts": result.state.get("plan_attempts", 0),
+        "failure_reason": failure_reason,
         "deviation_fired": deviation_fired,
     }
 
 
 def run(limit: int, output: Path) -> dict:
-    graph = build_graph(get_checkpointer())
+    cp = Checkpointer(get_settings().postgres_url)
+    cp.setup()
     tasks = _load_tasks(limit)
     results = []
     try:
         for t in tasks:
             print(f"[bench] {t['id']} ({t['dependency']} {t['from_version']}→{t['to_version']})")
-            r = _run_task(t, graph)
+            r = _run_task(t, cp)
             print(f"[bench]   {r['final_state']}  success={r['success']}")
             results.append(r)
     finally:
-        close_pool()
+        cp.close()
 
     n = len(results)
     success_rate = sum(r["success"] for r in results) / n if n else 0.0
