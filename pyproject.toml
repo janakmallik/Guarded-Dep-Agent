@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Reliable dependency-update agent with plan-level approval and failure handling"
 requires-python = ">=3.11"
 dependencies = [
+    # state_engine deps
+    "psycopg-pool>=3.2.0",
     # orchestration
     "langgraph>=0.2.40",
     "langgraph-checkpoint-postgres>=2.0.5",

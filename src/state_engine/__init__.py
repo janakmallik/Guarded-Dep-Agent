@@ -2,12 +2,12 @@
 
 Standalone. Zero dependencies on any specific workload.
 
-Phase 1: run_in_memory only.
-Phase 2: Postgres checkpointer + run().
-Phase 3: interrupt/resume.
+Phase 2: Postgres checkpointer + run() + recover().
+Phase 3: resume() with interrupt semantics.
 """
 
-from .executor import run_in_memory
+from .checkpointer import Checkpointer, ConcurrentResume, DuplicateRunId
+from .executor import recover, run, run_in_memory
 from .types import (
     Checkpoint,
     EngineError,
@@ -15,16 +15,23 @@ from .types import (
     HandlerResult,
     RunResult,
     RunStatus,
+    RunSummary,
 )
 
 __all__ = [
     "Checkpoint",
+    "Checkpointer",
+    "ConcurrentResume",
+    "DuplicateRunId",
     "EngineError",
     "Handler",
     "HandlerResult",
     "RunResult",
     "RunStatus",
+    "RunSummary",
+    "recover",
+    "run",
     "run_in_memory",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

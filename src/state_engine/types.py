@@ -80,3 +80,14 @@ class Checkpoint(BaseModel):
     pending_interrupt: dict | None
     version: int
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """Lightweight row for list_runs. Omits full state for brevity."""
+
+    run_id: str
+    current_node: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
