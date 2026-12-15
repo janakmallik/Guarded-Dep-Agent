@@ -15,12 +15,25 @@ DB row), and the 11-task benchmark (`success_rate 1.0`, `no_hang_rate 1.0`).
 
 ## Rejected alternatives
 
-### LangGraph vs custom state machine
-Chose LangGraph. `interrupt()` / `Command(resume=...)` / checkpointer is
-the correct primitive for human-in-the-loop pause/resume. Hand-rolling
-equivalent is 300+ lines with no advantage. **Cost accepted:** LangGraph's
-resume semantics are a debugging surface — proved real on Day 5b when
-re-execution from the top broke the sandbox.
+### LangGraph vs custom state machine — *originally chose LangGraph, later replaced*
+
+**Initial choice:** LangGraph. `interrupt()` / `Command(resume=...)` /
+checkpointer as the primitive for human-in-the-loop pause/resume.
+Hand-rolling equivalent seemed like 300+ lines with no advantage. Cost
+accepted: LangGraph's resume semantics are a debugging surface — proved
+real on Day 5b when re-execution from the top broke the sandbox.
+
+**Later reversed.** See ADR-008. The framework-mediated reliability
+claims (interrupt, checkpointer) were the portfolio's thesis, and they
+were borrowed. `state_engine` (Phases 1–5, ~600 LOC, 26 tests) replaced
+LangGraph. The re-execution semantics were *kept* — LangGraph's model,
+now ours, with `test_idempotency_violation_is_loud` asserting the
+documented bad behavior.
+
+**Lesson:** "I used a framework correctly" is a valid position, but for
+a portfolio whose entire claim is reliability controls, borrowed controls
+are a weaker artifact than owned controls. The 2–3 extra sessions to
+build `state_engine` bought a qualitatively stronger claim.
 
 ### Postgres checkpointer vs SQLite
 Chose Postgres. Cross-process resume requires a durable multi-writer store.

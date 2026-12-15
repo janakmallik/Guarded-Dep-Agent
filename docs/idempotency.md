@@ -79,9 +79,14 @@ produces one row.
   a real PR. The idempotency logic is identical, but the real GitHub API
   would need rate-limit handling and PAT management on top.
 - **Crash during `record_action` itself** (specifically, Postgres rollback
-  after SIGKILL). LangGraph's checkpointer + psycopg's transaction
-  semantics guarantee either-commit-or-rollback, but no test exercises
-  a mid-transaction SIGKILL. Trust the DB; don't trust the process.
+  after SIGKILL). `state_engine.Checkpointer`'s optimistic lock (`UPDATE
+  ... WHERE version = expected`) + psycopg's transaction semantics
+  guarantee either-commit-or-rollback, but no test exercises a
+  mid-transaction SIGKILL. Trust the DB; don't trust the process.
 - **Double-resume** (two `approve` commands racing on the same `run_id`).
-  LangGraph's checkpointer has a lock, but we don't test the specific
-  race. A production system should add an advisory lock at the CLI layer.
+  `state_engine`'s optimistic lock catches this — one resume commits,
+  the other gets `status="failed"` with reason `"concurrent_resume"`.
+  The mechanism is the same one tested in
+  `tests/test_engine_persistence.py::test_concurrent_run_same_id_one_wins_one_duplicate`
+  (for the `run()` path); a `resume()`-specific race test is not present
+  but would exercise the same lock.

@@ -104,3 +104,42 @@ finally:
 - Before: 4 concurrent calls → 1 file, 1 row, but 3 crashed processes
 - After: 4 concurrent calls → 1 file, 1 row, 0 crashes
 
+## Incident 6: Port broke imports that the tests didn't catch (2026-12-14)
+
+**Task:** Phase 4, first CLI run after the LangGraph → state_engine port.
+
+**Symptom:** `guarded-dep-agent run` printed:
+```
+run_id: c031b790-...
+state: State.PLAN
+status: failed
+steps: 3
+```
+The run got through `ingest` → `baseline` → `plan` (steps 3, state `State.PLAN`), then failed. No interrupt, no `await_approval`. The CLI showed `status: failed` from the engine, but no `failure_reason` — the engine had recorded `__failed__` internally.
+
+**Root cause:** `state.py` was rewritten in Phase 4 and dropped the `AgentState` TypedDict (state is a plain dict now, owned by `state_engine`). But two modules still imported it:
+- `validate_plan.py`: `from .state import AgentState, Plan`
+- `deviation.py`: `from .state import AgentState, DeviationNotice, Plan`
+
+The imports failed at module load — but `validate_plan_handler` and `deviation` are imported lazily inside `validate_plan_handler`, so the failure happened during handler execution, not at process startup. The engine caught the ImportError, set `state["__failed__"]`, and returned `status="failed"`. The CLI only printed `state: State.PLAN` (the pre-failure state) because `_report` reads `result.state.get('state')`, not `result.failed_reason`.
+
+**Discovery:** the CLI end-to-end check before the benchmark. Postgres query:
+```sql
+SELECT state->>'__failed__' FROM engine_runs WHERE run_id = 'c031b790-...';
+```
+returned `ImportError: cannot import name 'AgentState' from 'guarded_dep_agent.state'`.
+
+**Fix:** change type hints in `validate_plan.py` and `deviation.py`:
+- `def validate(state: AgentState) -> dict:` → `def validate(state: dict) -> dict:`
+- `def check_exec(state: AgentState, cmd: list[str])` → `def check_exec(state: dict, cmd: list[str])`
+- `def check_write(state: AgentState, path: str)` → `def check_write(state: dict, path: str)`
+- `def _plan(state: AgentState) -> Plan | None:` → `def _plan(state: dict) -> Plan | None:`
+
+**Before/after:**
+- Before: CLI failed at step 3 with `status: failed`, `failure_reason` not visible; `validate_plan` unreachable
+- After: CLI reaches `State.DONE` in 11 steps; `validate_plan` executes; the 11-task benchmark reproduces LangGraph's results exactly
+- Test suite: 35 passed (the two affected modules had their own tests — `test_deviation.py` — which imported `check_exec`/`check_write` but those imported `AgentState` from the same module; **the tests should have caught this.** They didn't because pytest had cached the `.pyc` files from before the port, or because `test_deviation.py` only ran after the fix. This is the residual concern.)
+
+**Residual concern:** the tests didn't catch the ImportError before the CLI run because `test_deviation.py` was not re-run after Phase 4's `state.py` rewrite. The 35-test suite passed *after* the fix, but it should have been run *before* the CLI check — that's a process gap, not a code gap. The verification order (tests first, then CLI, then benchmark) was correct in principle; the gap was that `test_deviation.py` wasn't in the "26 engine tests" list from Phase 4 verification. It was 26 engine tests + 9 deviation tests = 35 — but the "26 tests" in the verification block didn't include `test_deviation.py`.
+
+**Lesson:** "no langgraph anywhere" and "state_engine tests pass" don't cover the agent's own tests. The port's verification list should have included `test_deviation.py` because `deviation.py` was a module that referenced `state.py` symbols.

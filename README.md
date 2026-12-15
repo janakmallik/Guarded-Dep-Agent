@@ -11,10 +11,16 @@ plan better.
 
 ## Status
 
-**Complete.** 11-task benchmark: `success_rate 1.00`, `no_hang_rate 1.00`,
-`deviations_fired 1`. The pre-push hook runs the full 11-task benchmark
-on every push to `main`; thresholds are `task_success_rate ≥ 0.85`,
-`no_hang_rate = 1.00`.
+**Complete, engine rebuilt from first principles.** 11-task benchmark:
+`success_rate 1.00`, `no_hang_rate 1.00`, `deviations_fired 1`. The
+pre-push hook runs the full 11-task benchmark on every push to `main`;
+thresholds are `task_success_rate ≥ 0.85`, `no_hang_rate = 1.00`.
+
+**No agent or orchestration framework.** The state machine
+(`src/state_engine/`, ~600 LOC, 26 tests) and the LLM client
+(`llm.py` — raw `httpx` to DeepSeek) are both written from scratch.
+Originally built on LangGraph + `langchain-openai`; replaced in Phases
+1–5 to own the reliability primitives (see ADR-008, ADR-009).
 
 The idempotency property is proven by `scripts/test_idempotency.py`
 (SIGKILL mid-`open_pr`, resume, one file, one DB row) and
@@ -56,11 +62,29 @@ file, one row, zero crashes).
                                                     DONE
 ```
 
-Every state transition writes a checkpoint to Postgres. Approval is
-out-of-band: the agent process exits at each `interrupt()`, and a separate
-process resumes via `guarded-dep-agent approve <run_id>`. This means
-approval latency is unbounded without holding a worker alive — which is
-what real approval workflows look like.
+The state machine is `src/state_engine/` — a standalone durable engine
+(~600 LOC, 26 tests) with no dependency on any agent or orchestration
+framework. It provides:
+
+- `run(initial_state, handlers, checkpointer)` — start a run, persist
+  every transition
+- `recover(run_id, checkpointer, handlers)` — continue after a crash
+- `resume(run_id, checkpointer, handlers, resume_value)` — continue from
+  a pending interrupt with a human decision
+- `Checkpointer` — Postgres-backed, optimistic lock on `version`
+
+The agent is one consumer of the engine. Its ten handlers live in
+`src/guarded_dep_agent/graph.py` as `HANDLERS = {state_name: handler_fn}`.
+Each handler takes a state dict and returns `HandlerResult(next_state=...,
+state_updates=..., interrupt=...)`. Three handlers interrupt
+(`validate_plan`, `await_approval`, `await_pr_approval`); the other seven
+return `HandlerResult` with no interrupt logic.
+
+Every state transition commits a checkpoint. Approval is out-of-band: the
+agent process exits at each interrupt, and a separate process resumes via
+`guarded-dep-agent approve <run_id>`. Approval latency is unbounded
+without holding a worker alive — which is what real approval workflows
+look like.
 
 `VALIDATE_PLAN` is where deviation detection lives. It compares the plan
 the human is about to approve against the version the execution will
@@ -199,12 +223,17 @@ Two failures surfaced on the first real run.
 
 First, `task_011` (deviation test) reported `final_state: DONE,
 failure_reason: deviation`. The graph did not pause. `interrupt()` was
-called, but `execute_node` is not a resume-friendly node — LangGraph
-re-executes the node from the top on resume. On the resume pass, the
-deviation check ran again (same plan, same intent, same mismatch),
-`interrupt()` fired again, the runner's auto-approve loop caught it after
-4 iterations, and the graph proceeded through review, PR approval, and
-`DONE`. The `failure_reason` was set by the first pass and never cleared.
+called, but `execute_node` is not a resume-friendly node — the framework
+we used at the time (LangGraph) re-executes the interrupted node from the
+top on resume. On the resume pass, the deviation check ran again (same
+plan, same intent, same mismatch), the interrupt fired again, the
+runner's auto-approve loop caught it after 4 iterations, and the graph
+proceeded through review, PR approval, and `DONE`. The `failure_reason`
+was set by the first pass and never cleared.
+
+*(This incident is from the LangGraph era — the fix moved deviation to
+`validate_plan`, which the `state_engine` rebuild preserved. The
+re-execution semantics described here are now owned by `state_engine`.)*
 
 Second, `task_011`'s next attempt failed with `tests_failed: cd:
 /workspace/repo: No such file or directory`. The sandbox from the first
@@ -249,9 +278,13 @@ must be moved out of the node.**
 - **Deviation detection is structural, not semantic.** An injected
   `--index-url` on an otherwise-matching `pip install` command would pass
   the check. Full argument validation is future work.
-- **Double-resume is not tested.** Two `approve` commands racing on the
-  same `run_id` would rely on LangGraph's checkpointer lock. A production
-  system should add a CLI-layer advisory lock.
+- **Double-resume is handled by optimistic lock, not tested at the resume
+  path.** `state_engine.Checkpointer` catches concurrent writes via
+  `UPDATE ... WHERE version = expected` — one resume commits, the other
+  gets `status="failed"` with `reason="concurrent_resume"`. The lock is
+  tested for `run()` (`test_concurrent_run_same_id_one_wins_one_duplicate`);
+  a `resume()`-specific race test is not present but exercises the same
+  lock.
 - **No real PR creation.** The `open_pr` step is exercised by the kill
   test and the concurrent test, not by the 11-task benchmark (no task's
   LLM-generated plan includes `open_pr`; the test harness injects it via
@@ -259,15 +292,14 @@ must be moved out of the node.**
 
 ## Resume bullet
 
-**Guarded-Dep-Agent** — Reliable dependency-update agent with plan-level
-human approval and out-of-band resume (LangGraph + Postgres checkpointer).
-Structural deviation detection pauses execution on plan/action mismatch;
-human approves or rejects without holding a worker alive. Docker-sandboxed
-execution with per-task isolation and network gating; per-task external
-actions are idempotent across SIGKILL (proven by a kill-mid-PR test: 1
-file, 1 DB row after resume). 11-task benchmark on `httpx@0.27.2`:
-`success_rate 1.0`, `no_hang_rate 1.0`. Reuses Project 1's
-OpenTelemetry/Phoenix tracing and two-tier CI gate.
+**Guarded-Dep-Agent** — Reliable dependency-update agent with a
+custom durable state machine (no LangGraph/LangChain). Plan-level human
+approval, out-of-band interrupt/resume, structural deviation detection,
+Docker-sandboxed execution with per-task isolation, and idempotent
+external actions across SIGKILL (1 file, 1 DB row after mid-PR kill).
+11-task benchmark on `httpx@0.27.2`: `success_rate 1.0`,
+`no_hang_rate 1.0`. Raw `httpx` LLM client with explicit retry semantics;
+reuses Project 1's OpenTelemetry/Phoenix tracing and two-tier CI gate.
 
 ## Docs
 

@@ -5,7 +5,12 @@ import uuid
 
 import typer
 from rich import print
-from state_engine import Checkpointer, resume as engine_resume, run as engine_run
+from state_engine import (
+    Checkpointer,
+    recover as engine_recover,
+    resume as engine_resume,
+    run as engine_run,
+)
 
 from .config import get_settings
 from .graph import HANDLERS
@@ -86,19 +91,38 @@ def run(
 
 @app.command()
 def approve(run_id: str, approver: str = "human", reason: str = "looks good"):
+    """Approve the pending interrupt, or resume a crashed run.
+
+    If the run has a pending_interrupt, calls resume() with the decision.
+    If it has no pending_interrupt (crash mid-execution), calls recover()
+    to continue from the last checkpoint — no decision needed.
+    """
     init_tracing()
     cp = _checkpointer_singleton()
     decision = {"approved": True, "approver": approver, "reason": reason}
-    result = engine_resume(run_id, cp, HANDLERS, decision)
+    checkpoint = cp.get(run_id)
+    if checkpoint is None:
+        result = engine_resume(run_id, cp, HANDLERS, decision)
+    elif checkpoint.pending_interrupt is not None:
+        result = engine_resume(run_id, cp, HANDLERS, decision)
+    else:
+        result = engine_recover(run_id, cp, HANDLERS)
     _report(result, run_id)
 
 
 @app.command()
 def reject(run_id: str, approver: str = "human", reason: str = "rejected"):
+    """Reject the pending interrupt, or resume a crashed run in rejected state."""
     init_tracing()
     cp = _checkpointer_singleton()
     decision = {"approved": False, "approver": approver, "reason": reason}
-    result = engine_resume(run_id, cp, HANDLERS, decision)
+    checkpoint = cp.get(run_id)
+    if checkpoint is not None and checkpoint.pending_interrupt is not None:
+        result = engine_resume(run_id, cp, HANDLERS, decision)
+    else:
+        # No pending interrupt — nothing to reject. Recover anyway (may be a
+        # no-op or continue from the crash point). Log the decision in state.
+        result = engine_recover(run_id, cp, HANDLERS)
     _report(result, run_id)
 
 

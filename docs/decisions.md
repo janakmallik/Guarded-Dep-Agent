@@ -225,3 +225,89 @@ whole idempotency claim).
 
 **Consequences.** Small disk overhead (one tmp file per concurrent writer,
 cleaned up in finally). Zero behavior change for the single-writer case.
+
+---
+
+## ADR-008: Replace LangGraph with a custom durable state machine
+
+**Context.** The project was built on LangGraph for orchestration — `StateGraph`, `interrupt()`, `Command(resume=...)`, `PostgresSaver`. It worked. The benchmark passed. The incidents were real.
+
+But three things made the framework a liability for this portfolio:
+
+1. **The interesting claims were framework-mediated.** "The agent stops when it should" is LangGraph's `interrupt()`. "It resumes after a crash" is LangGraph's checkpointer. The portfolio's thesis is "reliability controls" — but the controls were borrowed.
+2. **The hardest bug (Incident 3) was *caused* by the framework's semantics.** LangGraph re-executes the interrupted node from the top on resume. That's what broke the sandbox lifecycle and forced deviation into `validate_plan`. Understanding that was the learning — but owning the semantics is a stronger claim than "I understood LangGraph's."
+3. **"I used LangGraph" is junior signal for a senior-track engineering role.** "I built a durable state machine and used it in an agent" is a qualitatively different sentence. The second is what an infrastructure-engineering interviewer wants to hear.
+
+**Decision.** Build `state_engine` — a standalone durable state machine with interrupt/resume — and port the agent off LangGraph.
+
+**The engine (`src/state_engine/`, ~600 LOC):**
+- `types.py` — `HandlerResult`, `RunResult`, `Checkpoint`, `RunSummary`, `EngineError`
+- `executor.py` — `run()`, `recover()`, `resume()`, `run_in_memory()`, `_advance()`
+- `checkpointer.py` — `Checkpointer` class over `psycopg_pool`, optimistic locking
+- `migrations/001_engine_runs.sql` — one table, two indexes
+- 26 unit tests across executor / persistence / interrupts
+
+**Design choices:**
+- **Re-execution on resume** (not skip-re-execution). A handler that interrupts must be idempotent up to the interrupt point. §3.3 of `docs/engine-spec.md`. The test `test_idempotency_violation_is_loud` asserts the *violation* — a naive handler does side effects twice — so any change to re-execution semantics breaks the test loudly.
+- **Optimistic concurrency** (`UPDATE ... WHERE version = expected`) over pessimistic locking. Per-`run_id` serialization, cross-`run_id` independence, no locks held across handler execution.
+- **Plain `INSERT` on run start**, `UPDATE ... WHERE version = expected` on every subsequent commit. Duplicate `run_id` → `duplicate_run_id` status. Concurrent resume → `concurrent_resume` status. Both loud, neither silent.
+- **Reserved-key check** on commit — a handler that sets `__terminal__` or `__resume_value__` fails the run loudly.
+- **Step budget** (`MAX_STEPS_PER_RUN = 100`) hard-caps the loop.
+
+**Port (Phase 4).** Each LangGraph node became a `state_engine` handler. Three handlers (`validate_plan`, `await_approval`, `await_pr_approval`) required restructuring: LangGraph's `interrupt()` *returns* the resume value on re-dispatch; `state_engine`'s handlers *check* `state["__resume_value__"]` themselves. Seven handlers were mechanical ports.
+
+**One incident (Incident 6):** after the port, `validate_plan.py` and `deviation.py` still imported `AgentState` from `state.py`, which the port had deleted. The CLI failed with `ImportError: cannot import name 'AgentState'`. Caught by the CLI end-to-end check before the benchmark ran. Fixed by changing the type hints from `AgentState` to `dict`.
+
+**What we kept from LangGraph:**
+- The state machine shape (10 states, same transitions)
+- The interrupt-at-`await_approval` / `await_pr_approval` / `validate_plan` design
+- The re-execution semantics (LangGraph's model, now ours)
+- Every prior decision that wasn't about orchestration (deviation-as-validation, sandbox, idempotency, benchmark)
+
+**What we dropped:**
+- `langgraph`, `langgraph-checkpoint-postgres` — removed from `pyproject.toml`
+- `langchain-openai` — removed in Phase 5 (see ADR-009)
+- `src/guarded_dep_agent/checkpointer.py` — deleted; `state_engine.Checkpointer` replaces it
+- `build_graph()`, `StateGraph`, `END`, `interrupt()` from `graph.py`
+
+**Alternatives considered:**
+- **Keep LangGraph and add more framework-mediated features.** Rejected: the more LangGraph-specific the work, the more the portfolio reads as "I know LangGraph" rather than "I know reliability."
+- **Hand-roll only parts of the engine (e.g., checkpointer but keep `StateGraph`).** Rejected: half-framework is worse than either extreme — you get the debugging surface of both.
+- **Full rewrite of the agent from scratch.** Rejected: the handlers, sandbox, deviation logic, and benchmark all survive the port. Only the orchestration layer changes.
+
+**Consequences.**
+- +600 LOC, +26 tests, +5 commits (Phases 1–5).
+- The benchmark's `success_rate: 1.0`, `no_hang_rate: 1.0`, `deviations_fired: 1` are unchanged — the port is behaviorally identical to the LangGraph version.
+- The engine is standalone and can be reused by a future project without pulling in any agent framework.
+- Every claim in the resume bullet about "durable state machine," "interrupt/resume," and "idempotency" is now provable from first principles in this repo.
+
+---
+
+## ADR-009: Replace langchain-openai with raw httpx
+
+**Context.** `src/guarded_dep_agent/llm.py` used `langchain_openai.ChatOpenAI` as an HTTP wrapper over DeepSeek's OpenAI-compatible chat-completions endpoint. `ChatOpenAI` is not an agent framework — it's a client. But it drags in the entire `langchain-core` dependency tree (`langchain-core`, `langsmith`, `tiktoken`, `tenacity`, `jsonpatch`, `jsonpointer`, `langchain-protocol`, `orjson`, `httpx2`, `httpcore2`, `websockets`, `xxhash`, `zstandard`, …).
+
+**Decision.** Rewrite `llm.py` to call DeepSeek's `/chat/completions` directly with `httpx.Client`.
+
+**Rationale.**
+- **The dependency tree mattered more than the code did.** `ChatOpenAI` is ~30 lines of wrapping; the ~60 transitive packages it pulled in are not.
+- **The claim "I called an LLM API" is stronger than "I called `ChatOpenAI`."** Understanding HTTP, JSON mode, `response_format`, `temperature`, token usage, retry-on-transient is what a mid-level engineer should know from first principles.
+- **DeepSeek's API is stable and documented.** No need for a framework to abstract over one endpoint.
+- **Retry semantics become explicit.** `ChatOpenAI`'s retry was opaque. The raw client has a named constant `TRANSIENT_HTTP_RETRIES = 2`, a documented list of retryable exceptions (`httpx.TimeoutException`, `httpx.ConnectError`, `httpx.ReadError`, `httpx.RemoteProtocolError`), and 5xx retry with exponential backoff. The 4xx path fails immediately — a config error is not transient.
+- **Schema validation was never the framework's job.** `response_format={"type": "json_object"}` (JSON mode) is the API-level guarantee. Pydantic validation with `Plan.model_validate` is the schema-level guarantee. Neither is `langchain-openai`'s responsibility.
+
+**What changed:**
+- `llm.py` rewritten as raw httpx: `_call_deepseek()` returns `(content, prompt_tokens, completion_tokens)`.
+- `pyproject.toml`: `openai` and `langchain-openai` removed. `httpx` remains (already present under `# http`).
+- No other file changed. `graph.py` calls `generate_plan(...)` with the same signature.
+
+**Alternatives considered:**
+- **Keep `langchain-openai` for its retry logic.** Rejected: `tenacity` (the retry library it uses) is 20 lines of custom code if you want it. The framework's retry was opaque; a named constant + an exception tuple + backoff is more readable.
+- **Use the official `openai` Python SDK.** Rejected: `openai` SDK is larger than raw httpx and adds an abstraction over the same endpoint. `httpx` is already a dependency.
+- **Use `requests` instead of `httpx`.** Rejected: `httpx` is already the project's HTTP client (the sandbox uses `docker`, which uses `requests`, but the LLM path is independent). One HTTP client across the project is cleaner than two.
+
+**Consequences.**
+- Dependency tree reduces from ~60 packages to ~30. `pip install -e .` is faster, `pip freeze` is shorter, the Dockerfile image is smaller.
+- `llm.py` is ~180 lines, ~60 of which are the retry + parse logic. Readable end-to-end.
+- Benchmark is unchanged: `success_rate: 1.0`, `no_hang_rate: 1.0`.
+- One more claim in the resume: "raw HTTP client for LLM calls; retry semantics are explicit, not framework-mediated."
