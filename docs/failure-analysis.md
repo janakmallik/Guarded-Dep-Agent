@@ -143,3 +143,22 @@ returned `ImportError: cannot import name 'AgentState' from 'guarded_dep_agent.s
 **Residual concern:** the tests didn't catch the ImportError before the CLI run because `test_deviation.py` was not re-run after Phase 4's `state.py` rewrite. The 35-test suite passed *after* the fix, but it should have been run *before* the CLI check — that's a process gap, not a code gap. The verification order (tests first, then CLI, then benchmark) was correct in principle; the gap was that `test_deviation.py` wasn't in the "26 engine tests" list from Phase 4 verification. It was 26 engine tests + 9 deviation tests = 35 — but the "26 tests" in the verification block didn't include `test_deviation.py`.
 
 **Lesson:** "no langgraph anywhere" and "state_engine tests pass" don't cover the agent's own tests. The port's verification list should have included `test_deviation.py` because `deviation.py` was a module that referenced `state.py` symbols.
+
+## Incident 7: CLI approve couldn't resume crashed runs (2026-12-14)
+
+**Task:** Post-port, `scripts/test_idempotency.py` re-run.
+
+**Symptom:** Kill test failed at step 4 — `state: AWAIT_APPROVAL, status: failed, steps: 6` after `approve` was called. `action_log rows: 0` at step 6 instead of `1`.
+
+**Root cause:** `approve` called `state_engine.resume()`. But the killed run had `pending_interrupt: None` — the plan-approval interrupt was consumed before the SIGKILL. `resume()` requires a pending interrupt by design. Under LangGraph, `Command(resume=...)` handled both "approve interrupt" and "continue crashed run"; under `state_engine`, these are `resume()` and `recover()` — two separate functions. The CLI only called `resume()`.
+
+**Fix:** `main.py`'s `approve` checks `checkpoint.pending_interrupt`:
+- not None → `resume(run_id, cp, HANDLERS, decision)`
+- None → `recover(run_id, cp, HANDLERS)`
+
+**Before/after:**
+- Before: kill test fails at step 4; crashed runs unrecoverable via CLI
+- After: `PASS: 1 file, 1 row, DONE`; 36 pytest tests pass
+- 11-task benchmark unchanged (no crash path in normal runs)
+
+**Lesson:** `recover` and `resume` are distinct operations. The engine docstring says so; the CLI needed to honor it.
